@@ -8,6 +8,15 @@ There is no store and no account: NuvoCrate only reads the folders you give it, 
 a file.
 
 The design is in [NUVOCRATE_PLAN.md](NUVOCRATE_PLAN.md) and [NUVOCRATE_MOCKUP.html](NUVOCRATE_MOCKUP.html).
+Download the Windows build from [Releases](https://github.com/agentr303/NuvoCrate/releases).
+
+![BROWSE: sources, find and filters, results, preview, inspector](docs/images/browse.png)
+
+![EDIT: four layers, each with slice mutes, level and pan](docs/images/edit.png)
+
+| NuvoCrate Link, linked as the session | Not linked: passing audio through |
+|---|---|
+| ![NuvoCrate Link, linked](docs/images/link-session.png) | ![NuvoCrate Link, app not running](docs/images/link-off.png) |
 
 ## What is here
 
