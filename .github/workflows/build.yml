@@ -1,0 +1,55 @@
+# Builds the app, NuvoCrate Link (VST3) and the tests on Windows, runs the tests, and validates the plugin with
+# pluginval at strictness 10 (as Mode Match's CI does). macOS comes with the macOS port (NUVOCRATE_PLAN.md section 7).
+name: Build and validate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake -S . -B build -A x64 -DNC_BUILD_APP=ON -DNC_BUILD_LINK=ON -DNC_BUILD_TESTS=ON
+
+      - name: Build
+        run: >
+          cmake --build build --config Release --parallel --target
+          NuvoCrate NuvoCrateLink_VST3 nc_render_link_ui nuvocrate_cli NuvoAnalysisTests NuvoCrateCoreTests NuvoCrateLinkPluginTests
+
+      - name: Tests
+        shell: pwsh
+        run: |
+          build/tests/NuvoAnalysisTests_artefacts/Release/NuvoAnalysisTests.exe; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          build/tests/NuvoCrateCoreTests_artefacts/Release/NuvoCrateCoreTests.exe; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          build/tests/NuvoCrateLinkPluginTests_artefacts/Release/NuvoCrateLinkPluginTests.exe; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: pluginval (VST3, strictness 10)
+        shell: pwsh
+        run: |
+          gh release download v1.0.4 -R Tracktion/pluginval -p pluginval_Windows.zip -D pluginval
+          Expand-Archive pluginval/pluginval_Windows.zip -DestinationPath pluginval
+          pluginval/pluginval.exe --strictness-level 10 --validate-in-process --skip-gui-tests --timeout-ms 600000 `
+            --validate "build/plugins/link/NuvoCrateLink_artefacts/Release/VST3/NuvoCrate Link.vst3"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: UI snapshots
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force snapshots | Out-Null
+          $app = "build/apps/nuvocrate/NuvoCrate_artefacts/Release/NuvoCrate.exe"
+          Start-Process -Wait -FilePath $app -ArgumentList "--snapshot", "snapshots/browse.png"
+          Start-Process -Wait -FilePath $app -ArgumentList "--snapshot", "snapshots/edit.png", "--edit"
+          build/plugins/link/nc_render_link_ui_artefacts/Release/nc_render_link_ui.exe snapshots
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: snapshots
+          path: snapshots

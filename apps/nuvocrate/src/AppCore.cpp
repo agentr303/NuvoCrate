@@ -1,0 +1,189 @@
+#include "AppCore.h"
+
+namespace nuvocrate
+{
+AppCore::AppCore(const Options& o) : options(o)
+{
+    formats.registerBasicFormats();
+    db.open(options.dataFolder.getChildFile("library.db"));
+    if (options.loadSettings)
+        session.loadSettings();
+    scanner.setTempoRangeLow(session.settings().tempoRangeLow);
+    if (options.listenForLink)
+        link.start();
+    if (options.openAudioDevice)
+    {
+        std::unique_ptr<juce::XmlElement> saved;
+        if (session.settings().audioDeviceXml.isNotEmpty())
+            saved = juce::parseXML(session.settings().audioDeviceXml);
+        devices.initialise(0, 2, saved.get(), true);
+        devices.addAudioCallback(&session);
+    }
+    link.onInstancesChanged = [this] { session.update(); };
+    scanner.start();
+}
+
+AppCore::~AppCore()
+{
+    *alive = false;
+    loader.removeAllJobs(true, 5000);
+    if (options.openAudioDevice)
+    {
+        if (auto xml = devices.createStateXml())
+        {
+            session.settings().audioDeviceXml = xml->toString(juce::XmlElement::TextFormat().singleLine());
+            session.saveSettings();
+        }
+        devices.removeAudioCallback(&session);
+        devices.closeAudioDevice();
+    }
+    scanner.stop();
+    link.stop();
+    engine.stopAll();
+}
+
+void AppCore::loadVoice(int voice, const SampleRow& row, bool start)
+{
+    const int id = ++requestIds[static_cast<std::size_t>(voice)];
+    auto flag = alive;
+    loader.addJob([this, flag, voice, row, start, id] {
+        juce::AudioFormatManager fm;
+        fm.registerBasicFormats();
+        auto src = loadSource(fm, row);
+        juce::MessageManager::callAsync([this, flag, voice, id, start, src] {
+            if (! flag->load() || requestIds[static_cast<std::size_t>(voice)] != id)
+                return;
+            if (src == nullptr)
+            {
+                if (voice == 0)
+                    previewRow = {};
+                if (onPlayersChanged)
+                    onPlayersChanged();
+                return;
+            }
+            engine.load(voice, src, start);
+            if (onPlayersChanged)
+                onPlayersChanged();
+        });
+    });
+}
+
+void AppCore::preview(const SampleRow& row)
+{
+    previewRow = row;
+    db.notePlayed(row.id);
+    loadVoice(0, row, true);
+    updateNowPlaying();
+    if (onPlayersChanged)
+        onPlayersChanged();
+}
+
+void AppCore::stopPreview()
+{
+    ++requestIds[0];
+    engine.stop(0);
+    updateNowPlaying();
+    if (onPlayersChanged)
+        onPlayersChanged();
+}
+
+void AppCore::togglePreview(const SampleRow& row)
+{
+    if (row.id == previewRow.id && engine.isPlaying(0))
+        stopPreview();
+    else
+        preview(row);
+}
+
+void AppCore::toLayer(int layer, const SampleRow& row)
+{
+    layerRows[static_cast<std::size_t>(layer)] = row;
+    loadVoice(layer + 1, row, false);
+    updateNowPlaying();
+}
+
+void AppCore::clearLayer(int layer)
+{
+    layerRows[static_cast<std::size_t>(layer)] = {};
+    ++requestIds[static_cast<std::size_t>(layer + 1)];
+    engine.load(layer + 1, nullptr, false);
+    updateNowPlaying();
+    if (onPlayersChanged)
+        onPlayersChanged();
+}
+
+void AppCore::startLayers()
+{
+    for (int i = 1; i < PlaybackEngine::numVoices; ++i)
+        engine.start(i);
+    updateNowPlaying();
+}
+
+void AppCore::stopLayers()
+{
+    for (int i = 1; i < PlaybackEngine::numVoices; ++i)
+        engine.stop(i);
+    updateNowPlaying();
+}
+
+void AppCore::updateNowPlaying()
+{
+    std::array<juce::String, 5> names;
+    names[0] = previewRow.name;
+    for (int i = 0; i < 4; ++i)
+        names[static_cast<std::size_t>(i + 1)] = layerRows[static_cast<std::size_t>(i)].name;
+    link.setNowPlaying(names);
+}
+
+juce::File AppCore::renderFolder()
+{
+    auto f = session.settings().dragFolder;
+    if (f == juce::File())
+        f = options.dataFolder.getChildFile("Renders");
+    f.createDirectory();
+    return f;
+}
+
+juce::File AppCore::renderPreviewForDrag()
+{
+    if (previewRow.id == 0)
+        return {};
+    const auto t = engine.target();
+    juce::String suffix;
+    if (previewRow.type == 2 && t.syncTempo)
+        suffix << " " << juce::String(t.bpm, 1).trimCharactersAtEnd("0").trimCharactersAtEnd(".") << "bpm";
+    const auto st = session.state();
+    if (st.key >= 0 && t.followKey)
+        suffix << " " << st.camelot;
+    const auto base = previewRow.name.upToLastOccurrenceOf(".", false, false) + suffix;
+    auto file = renderFolder().getNonexistentChildFile(juce::File::createLegalFileName(base), ".wav", false);
+    if (! engine.renderVoiceToFile(0, file))
+        return {};
+    db.noteDragged(previewRow.id);
+    return file;
+}
+
+juce::File AppCore::renderLayersForDrag(bool stems, std::array<juce::File, 4>* stemFiles)
+{
+    const auto st = session.state();
+    const double beats = session.settings().layerBars * st.numerator;
+    const auto stamp = juce::Time::getCurrentTime().formatted("%H%M%S");
+    auto mix = renderFolder().getNonexistentChildFile("Layers " + stamp, ".wav", false);
+    std::array<juce::File, 4> files;
+    if (stems)
+        for (int i = 0; i < 4; ++i)
+            files[static_cast<std::size_t>(i)] = renderFolder().getNonexistentChildFile(
+                "Layer " + juce::String::charToString(static_cast<juce::juce_wchar>('A' + i)) + " " + stamp, ".wav", false);
+    if (! engine.renderLayersToFiles(beats, mix, stems ? &files : nullptr))
+        return {};
+    if (stemFiles != nullptr)
+        *stemFiles = files;
+    return mix;
+}
+
+void AppCore::clearRenderCache()
+{
+    for (const auto& f : renderFolder().findChildFiles(juce::File::findFiles, false, "*.wav"))
+        f.deleteFile();
+}
+} // namespace nuvocrate

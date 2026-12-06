@@ -1,0 +1,364 @@
+#include "Scanner.h"
+
+#include <juce_cryptography/juce_cryptography.h>
+
+#include <nuvo/analysis/SampleFile.h>
+
+namespace nuvocrate
+{
+Scanner::Scanner(LibraryDatabase& database, int workerCount)
+    : db(database),
+      numWorkers(workerCount > 0 ? workerCount : juce::jmax(1, juce::SystemStats::getNumCpus() - 1))
+{
+}
+
+Scanner::~Scanner() { stop(); }
+
+void Scanner::start()
+{
+    if (running.exchange(true))
+        return;
+    stopFlag = false;
+    scanThread = std::thread([this] { scanLoop(); });
+    for (int i = 0; i < numWorkers; ++i)
+        workers.emplace_back([this] { workerLoop(); });
+}
+
+void Scanner::stop()
+{
+    if (! running.exchange(false))
+        return;
+    stopFlag = true;
+    queueCv.notify_all();
+    scanCv.notify_all();
+    if (scanThread.joinable())
+        scanThread.join();
+    for (auto& w : workers)
+        if (w.joinable())
+            w.join();
+    workers.clear();
+    flushResults();
+}
+
+void Scanner::rescanNow()
+{
+    rescanRequested = true;
+    scanCv.notify_all();
+}
+
+juce::int64 Scanner::addRoot(const juce::File& folder)
+{
+    const auto id = db.addRoot(folder);
+    {
+        std::scoped_lock lock(queueMutex);
+        priorityRoot = id;
+    }
+    rescanNow();
+    return id;
+}
+
+void Scanner::prioritise(const std::vector<juce::int64>& ids)
+{
+    std::scoped_lock lock(queueMutex);
+    // Only ids already waiting are moved forward (an analysed sample is not queued again).
+    std::deque<juce::int64> front;
+    for (auto id : ids)
+        if (queuedIds.count(id) != 0)
+        {
+            front.push_back(id);
+            normal.erase(std::remove(normal.begin(), normal.end(), id), normal.end());
+        }
+    for (auto id : priority)
+        if (std::find(front.begin(), front.end(), id) == front.end())
+            front.push_back(id);
+    priority = std::move(front);
+    queueCv.notify_all();
+}
+
+Scanner::ScanReport Scanner::lastReport() const
+{
+    std::scoped_lock lock(reportMutex);
+    return report;
+}
+
+Scanner::Progress Scanner::progress() const
+{
+    Progress p;
+    {
+        std::scoped_lock lock(queueMutex);
+        p.queued = static_cast<int>(queuedIds.size() + inFlight.size());
+    }
+    p.analysedThisSession = analysed.load();
+    p.scanning = scanning.load();
+    std::scoped_lock lock(folderMutex);
+    p.currentFolder = currentFolder;
+    return p;
+}
+
+bool Scanner::waitUntilIdle(int timeoutMs)
+{
+    const auto until = juce::Time::getMillisecondCounter() + static_cast<juce::uint32>(timeoutMs);
+    while (juce::Time::getMillisecondCounter() < until)
+    {
+        bool idle = false;
+        {
+            std::scoped_lock lock(queueMutex);
+            idle = queuedIds.empty() && inFlight.empty() && ! scanning.load() && ! rescanRequested.load();
+        }
+        if (idle)
+        {
+            flushResults();
+            std::scoped_lock lock(resultsMutex);
+            if (results.empty())
+                return true;
+        }
+        juce::Thread::sleep(20);
+    }
+    return false;
+}
+
+juce::String Scanner::fingerprint(const juce::File& file)
+{
+    // The whole file: only byte-identical files are duplicates. (Hashing just its ends matched different samples of
+    // one length that start and end in silence.) The analysis has just read the file, so it is in the OS cache.
+    juce::FileInputStream in(file);
+    if (! in.openedOk())
+        return {};
+    return juce::SHA256(in, -1).toHexString();
+}
+
+// ---- Scanning --------------------------------------------------------------------------------------------------------
+void Scanner::scanLoop()
+{
+    juce::Thread::setCurrentThreadName("NuvoCrate scan");
+    auto lastScan = std::chrono::steady_clock::now() - std::chrono::hours(1);
+    while (! stopFlag)
+    {
+        const bool due = std::chrono::steady_clock::now() - lastScan > std::chrono::seconds(rescanSeconds.load());
+        if (rescanRequested.exchange(false) || due)
+        {
+            scanning = true;
+            db.refreshVolumes();
+            auto all = db.roots();
+            juce::int64 first = 0;
+            {
+                std::scoped_lock lock(queueMutex);
+                first = priorityRoot;
+                priorityRoot = 0;
+            }
+            std::stable_sort(all.begin(), all.end(), [first](const Root& a, const Root& b) { return (a.id == first) > (b.id == first); });
+            ScanReport walk;
+            const auto started = juce::Time::getMillisecondCounterHiRes();
+            for (const auto& root : all)
+            {
+                if (stopFlag)
+                    break;
+                if (root.online && root.folder.isDirectory())
+                {
+                    scanRoot(root, walk);
+                    ++walk.folders;
+                }
+                else
+                    walk.offline.add(root.name.isNotEmpty() ? root.name : root.folder.getFullPathName());
+            }
+            walk.done = true;
+            walk.finished = juce::Time::getCurrentTime();
+            walk.seconds = (juce::Time::getMillisecondCounterHiRes() - started) / 1000.0;
+            {
+                std::scoped_lock rl(reportMutex);
+                report = walk;
+            }
+            enqueuePending();
+            // Hashes for samples analysed before whole-file hashing (a library from before schema v3).
+            // A drive that is not connected is left for a later scan.
+            juce::int64 after = 0;
+            for (auto batch = db.unhashed(after, 200); ! batch.empty() && ! stopFlag; batch = db.unhashed(after, 200))
+            {
+                std::vector<std::pair<juce::int64, juce::String>> hashes;
+                for (const auto& [id, file] : batch)
+                {
+                    after = id;
+                    if (stopFlag)
+                        break;
+                    if (file != juce::File() && file.existsAsFile())
+                        hashes.emplace_back(id, fingerprint(file));
+                }
+                db.setHashes(hashes);
+            }
+            {
+                std::scoped_lock lock(folderMutex);
+                currentFolder.clear();
+            }
+            scanning = false;
+            lastScan = std::chrono::steady_clock::now();
+        }
+        flushResults();
+        std::unique_lock lock(queueMutex);
+        scanCv.wait_for(lock, std::chrono::milliseconds(250), [this] { return stopFlag.load() || rescanRequested.load(); });
+    }
+}
+
+void Scanner::scanRoot(const Root& root, ScanReport& rep)
+{
+    {
+        std::scoped_lock lock(folderMutex);
+        currentFolder = root.folder.getFullPathName();
+    }
+    auto known = db.knownUnder(root.id);
+    std::vector<juce::int64> present, reappeared;
+    const auto& exts = nuvo::analysis::sampleExtensions();
+    const auto rootRel = root.relPath == "." ? juce::String() : root.relPath;
+
+    std::vector<std::function<void()>> pendingWrites;
+    auto flushWrites = [&] {
+        if (pendingWrites.empty())
+            return;
+        db.transaction([&] {
+            for (auto& w : pendingWrites)
+                w();
+        });
+        pendingWrites.clear();
+    };
+
+    for (const auto& entry : juce::RangedDirectoryIterator(root.folder, true, "*", juce::File::findFiles))
+    {
+        if (stopFlag)
+            return;
+        const auto file = entry.getFile();
+        if (! exts.contains(file.getFileExtension().toLowerCase()) || entry.isHidden() || file.getFileName().startsWithChar('.'))
+            continue;
+        const auto relToRoot = file.getRelativePathFrom(root.folder).replaceCharacter('\\', '/');
+        const auto rel = rootRel.isEmpty() ? relToRoot : rootRel + "/" + relToRoot;
+        const auto size = entry.getFileSize();
+        const auto mtime = entry.getModificationTime().toMilliseconds();
+        const auto it = known.find(rel);
+        ++rep.files;
+        if (it != known.end())
+        {
+            present.push_back(it->second.id);
+            if (it->second.status == SampleStatus::missing)
+                reappeared.push_back(it->second.id);
+            const bool changed = it->second.size != size || it->second.mtime != mtime;
+            if (changed)
+                ++rep.changed;
+            if (changed)
+                pendingWrites.push_back([this, id = root.id, vol = root.volumeId, rel, relToRoot, file, size, mtime] {
+                    db.upsertFile(id, { vol, rel }, folderOf(relToRoot), file.getFileName(), size, mtime, true);
+                });
+            known.erase(it);
+        }
+        else
+        {
+            ++rep.added;
+            pendingWrites.push_back([this, id = root.id, vol = root.volumeId, rel, relToRoot, file, size, mtime] {
+                db.upsertFile(id, { vol, rel }, folderOf(relToRoot), file.getFileName(), size, mtime, true);
+            });
+        }
+        if (pendingWrites.size() >= 500)
+            flushWrites();
+    }
+    flushWrites();
+
+    std::vector<juce::int64> gone;
+    for (const auto& [rel, k] : known)
+        if (k.status != SampleStatus::missing)
+            gone.push_back(k.id);
+    rep.missing += static_cast<int>(gone.size());
+    rep.reappeared += static_cast<int>(reappeared.size());
+    if (! gone.empty())
+        db.markMissing(gone);
+    if (! reappeared.empty())
+        db.markPresent(reappeared);
+}
+
+void Scanner::enqueuePending()
+{
+    const auto ids = db.pendingAnalysis();
+    std::scoped_lock lock(queueMutex);
+    for (auto id : ids)
+        if (queuedIds.count(id) == 0 && inFlight.count(id) == 0)
+        {
+            queuedIds.insert(id);
+            normal.push_back(id);
+        }
+    queueCv.notify_all();
+}
+
+// ---- Workers ---------------------------------------------------------------------------------------------------------
+void Scanner::workerLoop()
+{
+    juce::Thread::setCurrentThreadName("NuvoCrate analysis");
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+    while (! stopFlag)
+    {
+        juce::int64 id = 0;
+        {
+            std::unique_lock lock(queueMutex);
+            queueCv.wait_for(lock, std::chrono::milliseconds(500), [this] { return stopFlag.load() || ! priority.empty() || ! normal.empty(); });
+            if (stopFlag)
+                return;
+            auto& q = ! priority.empty() ? priority : normal;
+            if (q.empty())
+                continue;
+            id = q.front();
+            q.pop_front();
+            queuedIds.erase(id);
+            inFlight.insert(id);
+        }
+
+        LibraryDatabase::AnalysisResult result;
+        result.id = id;
+        const auto row = db.row(id);
+        if (row && row->online && row->file.existsAsFile())
+        {
+            nuvo::analysis::AnalysisOptions options;
+            options.tempoRangeLow = rangeLow.load();
+            options.cancel = &stopFlag;
+            auto decoded = nuvo::analysis::decodeSample(formats, row->file, options.maxSeconds);
+            if (decoded.ok)
+            {
+                const auto rootFolder = db.root(row->rootId);
+                juce::String folders = row->folder;
+                result.info = nuvo::analysis::analyseSample(decoded.audio, decoded.sampleRate, row->file.getFileName(), folders,
+                                                            decoded.meta, options);
+                result.format = decoded.format;
+            }
+            else
+            {
+                result.info.error = decoded.error;
+                result.info.hints = nuvo::analysis::parseHints(row->file.getFileName(), row->folder);
+            }
+            result.hash = fingerprint(row->file);
+        }
+        else
+            result.info.error = "file not found";
+
+        if (stopFlag && ! result.info.ok)
+        {
+            std::scoped_lock lock(queueMutex);
+            inFlight.erase(id);
+            return; // cancelled mid-way: analysed again next time
+        }
+        {
+            std::scoped_lock lock(resultsMutex);
+            results.push_back(std::move(result));
+        }
+        {
+            std::scoped_lock lock(queueMutex);
+            inFlight.erase(id);
+        }
+        ++analysed;
+    }
+}
+
+void Scanner::flushResults()
+{
+    std::vector<LibraryDatabase::AnalysisResult> batch;
+    {
+        std::scoped_lock lock(resultsMutex);
+        batch.swap(results);
+    }
+    db.storeAnalyses(batch);
+}
+} // namespace nuvocrate

@@ -1,0 +1,303 @@
+# NuvoCrate: a local sample manager with a DAW link
+
+Working names: **NuvoCrate** (the app) and **NuvoCrate Link** (the VST3). Mock-up: [NUVOCRATE_MOCKUP.html](NUVOCRATE_MOCKUP.html).
+
+A standalone app for browsing, auditioning and organising the samples already on your drives, in the DAW's tempo and
+key. It borrows Loopcloud's workflow: a browser with filters, previews kept in sync with the DAW, a small multi-layer
+editor, drag to the DAW, and a plugin that streams audio into the DAW. **It has no store, account, cloud, points or
+downloads.** Every sample is a file you already have. NuvoCrate never moves, renames or rewrites it.
+
+---
+
+## 1. What to take from Loopcloud, and what to leave out
+
+| Loopcloud                                                   | NuvoCrate                                                                          |
+| ----------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| Browser with tags, BPM, key and type filters                | Kept. Tags come from folder names, file names and analysis, not a store's catalog. |
+| Preview at the DAW's tempo and key via the plugin           | Kept. This is the core feature.                                                    |
+| Multi-track editor (layers, slicing, FX)                    | Kept, smaller: 4 layers, trim/slice/reverse/fade, no FX rack in v1.                |
+| Drag edited audio to the DAW                                | Kept. Renders a WAV and starts an OS drag.                                         |
+| Plugin streams audio into a DAW track                       | Kept: NuvoCrate Link.                                                              |
+| "Find similar" search                                       | Kept, computed locally from audio features (phase 4).                              |
+| Store, sample packs, points, accounts, cloud sync, upsells   | **Left out.**                                                                      |
+| Library in the cloud                                        | Left out. The library is a database on disk with drive-relative paths.             |
+
+---
+
+## 2. Architecture
+
+```
+ ┌──────────────── DAW ────────────────┐            ┌──────────── NuvoCrate (standalone) ────────────┐
+ │  Track ── NuvoCrate Link (VST3) ─────┼─ control ──▶ Session: tempo, ppq, playing, time sig, key   │
+ │           • host tempo / ppq / play  │  (pipe)    │ Library DB · Analysis workers · Browser UI      │
+ │           • session key (3 sources)  │            │ Preview engine (Signalsmith Stretch, WarpMap)  │
+ │           • audio out (main + 4 aux) ◀─ audio ────┤ renders at host rate, phase-locked to host ppq  │
+ └──────────────────────────────────────┘  (shm)     └────────────────────────────────────────────────┘
+```
+
+- **One app, any number of plugin instances.** The first Link instance in a DAW project is the **session master**: its
+  transport drives previews. Other instances are output taps, for example one per layer on its own DAW track.
+- **Control channel:** a local named pipe / Unix socket (`juce::InterprocessConnection`) with small versioned
+  messages: `hello{instanceId, hostName, sampleRate, blockSize}`, `transport{bpm, ppq, isPlaying, timeSig, barStartPpq}`
+  at ~30 Hz plus on every change, `sessionKey{tonic, mode, source, confidence}`, `routing{output}`, and from the app
+  `nowPlaying{sampleId, layer}`.
+- **Audio channel:** one shared-memory ring per instance (`juce::MemoryMappedFile` / named shared memory). It is a
+  lock-free single-producer, single-consumer float ring stamped with the host sample position. The app renders ahead
+  of the host. The plugin reads at its own position, so the plugin's audio thread never blocks or allocates and never
+  waits on the app. On underrun it plays silence and raises a flag that the UI shows.
+- **Timing:** the plugin reports a fixed latency (`setLatencySamples`, default 1024 samples at 48 kHz, user-settable).
+  The app renders that far ahead from the reported ppq, so DAW delay compensation lands previews on the grid.
+- **Sample rate:** the app renders at each instance's host rate (a per-instance resampler), so the DAW never resamples.
+- **App closed:** Link shows "Open NuvoCrate" and passes audio through untouched. Opening the app from the plugin
+  launches it.
+- **Offline bounce:** the DAW renders faster than real time, so streamed audio can't keep up. Link detects
+  `isNonRealtime()` and warns. The answer is to drag the sample into the DAW (as Loopcloud does).
+
+### Where the session key comes from (the DAW does not send one)
+
+VST3 hosts send tempo and position but no key. Link offers three sources, picked in a tray (`LISTEN | TRACK NAME |
+MANUAL`):
+
+1. **LISTEN** (default): Link analyses its own input with ModeMatch's streaming `rk::KeyAnalyzer` and `ModeDetector`.
+   Put it on the master bus or a music bus. It needs about 30 s of playback to settle and shows its confidence. The
+   result can be locked (ModeMatch's Lock mode).
+2. **TRACK NAME:** a Camelot label in the host track name ("8A Session") is read from `updateTrackProperties`, as in
+   ModeMatch.
+3. **MANUAL:** a key/mode picker in the plugin or the app.
+
+---
+
+## 3. Analysis: what is reused
+
+Today the two projects hold the code in two copies. NuvoCrate is the moment to do ModeMatch PLAN 4a's "one shared
+library": a static library **`nuvo-analysis`** (header-only where it is now), used by all three products, with
+ModeMatch's tests and NuvoDeck's 240-loop key test moved into it.
+
+| Need                          | Source                                                                                | Notes for samples                                                                                                                                                                                                                                                         |
+| ----------------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Tempo                         | NuvoDeck `BpmDetector::estimateTempo` (onset autocorrelation, then whole-file comb)  | Needs at least 2 s of audio. Range folding (`foldIntoRange`) stays, but a loop's **length** decides: see "Loop tempo" below.                                                                                                                                              |
+| Beat 1, hits                  | NuvoDeck `TransientDetector` (to the sample) + `refineBeatOne`                        | Hits also give slice points for the editor.                                                                                                                                                                                                                               |
+| Loop or one-shot, drum or not | `TransientDetector` percussiveness (0..1)                                             | ≥ 0.5 means a drum loop. With no loop length and under ~2 s, it is a one-shot.                                                                                                                                                                                            |
+| Stretch map                   | NuvoDeck `WarpMap`                                                                    | One straight segment for most loops. Its markers are editable in the editor.                                                                                                                                                                                              |
+| Key of tonal loops            | NuvoDeck `KeyDetector` (Temperley profiles, Pearson) → ModeMatch `ModeDetector`       | Majors and minors as in NuvoDeck. The seven modes are shown when ModeDetector is sure. Camelot from `MusicalKey`.                                                                                                                                                          |
+| Bass loops                    | ModeMatch `KeyFrameAnalyzer` `lowPeaks` (35–100 Hz) and the bass-tonic stage          | KeyDetector's band starts at 100 Hz, so a sub-bass line would read as no key without this.                                                                                                                                                                                |
+| Root of one-shots             | ModeMatch `SpiralAnalyzer` (YIN + harmonic grouping), run offline over the sustain    | Gives a note name plus cents (an 808 at "F1 −12 ct"), so one-shots can be pitched to the session key.                                                                                                                                                                     |
+| Chord stabs                   | ModeMatch chord qualities (maj, min, 7, dim, sus4) + the percussion mask              | Labelled "Cm7 stab". Pitched by root.                                                                                                                                                                                                                                     |
+| Tuning                        | ModeMatch tuning estimate (cents, A4 Hz)                                              | Shown, and corrected on playback if the user asks for it.                                                                                                                                                                                                                 |
+| Energy                        | NuvoDeck `EnergyScore`                                                                | Run over the whole sample, not the first five minutes. Shown as E1–E10 against the library.                                                                                                                                                                               |
+| Playback stretch and pitch    | NuvoDeck `KeylockEngine` (Signalsmith Stretch, MIT)                                   | `StudioHiFi` for previews. A plain resample (pitch follows speed) is an option for drums.                                                                                                                                                                                 |
+| Real-time session key         | ModeMatch `rk::KeyAnalyzer` streaming port                                            | Runs inside Link. It stays asleep when the source isn't LISTEN.                                                                                                                                                                                                           |
+
+### Loop tempo (new, small)
+
+Sample BPM is easier than track BPM because a loop is almost always a whole number of bars:
+
+1. Candidates: for 1, 2, 4, 8 and 16 bars (also 3 and 6 for 3/4), `bpm = bars × beatsPerBar × 60 / duration`. Keep
+   the ones from 60 to 200 BPM.
+2. Score each candidate with `BpmDetector::combScore`. Pick the one nearest `estimateTempo`'s answer, unless another
+   candidate's comb score is clearly higher.
+3. Use the filename as a prior: a token such as `124bpm`, `_124_` or `124 BPM` (and a key token such as `Am`, `F#min`
+   or `8A`), as ModeMatch already cross-checks Camelot labels in track names. When the filename disagrees with the
+   analysis by more than 1 BPM or by key, the row gets a small `≠` mark that opens both readings. The analysis wins
+   unless the user pins the filename's value.
+4. Acid, REX and Apple Loops metadata (the WAV `acid` chunk, `smpl` loop points) wins when it is present.
+
+### Analysis jobs
+
+- A background pool (cores − 1). Each job decodes, analyses, writes the database row, and **never touches the
+  source file**. Results also go to an optional sidecar in the app's data folder, not beside the sample.
+- Order: new folders first, then whatever is visible in the browser, then the rest. A library of 100k samples (mostly
+  under 10 s) should finish in roughly 20–40 minutes on 8 cores. This is a target to measure, not a promise.
+- Changes on disk are picked up by a folder watcher (NuvoDeck `DriveWatcher`'s pattern: polling off the message thread,
+  and a sleeping drive never freezes the UI).
+- Every result records its analysis version, so improving an algorithm re-runs only the stale rows.
+
+---
+
+## 4. Library
+
+- **Storage:** one database per computer, in the app's data folder (decision 4). SQLite with FTS5 (vendored
+  amalgamation). This **departs from NuvoDeck's JSON `.ndlib`**: sample
+  libraries reach 100k–500k files, too many for one JSON document held in RAM and saved whole. Kept from NuvoDeck:
+  **drive-relative paths** (the library works when the drive mounts as a different letter or on a Mac), atomic saves,
+  and a plain export (JSON) for transparency.
+- **Tables:** `samples` (path, drive id, size, mtime, hash, duration, rate, channels, type, bpm, bars, key, mode, root,
+  cents, chord, energy, percussiveness, analysis version), `tags`, `sample_tags`, `collections`, `collection_items`,
+  `favourites`, `ratings`, `history` (recently auditioned or dragged), `features` (vectors for "similar", phase 4).
+- **Sources tree:** Folders (watched roots), Collections (user lists, like crates), Smart collections (saved
+  filters), Favourites, Recent, Dragged to DAW.
+- **Auto-tags:** tokens from folder and file names mapped through an editable dictionary (`kick`, `kck`, `bd` → Kick;
+  `vox`, `vocal` → Vocal; …), plus analysis tags (Drum loop, Tonal loop, One-shot, Bass). User tags sit on top and are
+  never overwritten.
+- **Duplicates:** content hash. Duplicates are shown once with their locations listed, never deleted.
+
+---
+
+## 5. The app
+
+Layout follows the NuvoDeck MOUSE layout: one continuous surface, titled modules, short choices as trays of keys,
+values in wells with − / +, state in colour and never by hover alone. The theme tokens are NuvoDeck's `Theme.h`.
+**Layers A–D use the four slot colours** (cyan, pink, violet, tangerine), so NuvoDeck users read them at once.
+
+1. **Top bar:** wordmark; view tray `BROWSE | EDIT`; the **DAW strip** in wells: link state (dot + host name), host
+   tempo, transport (playing/stopped), bar.beat, session key with its source and Camelot code; `SYNC` (follow DAW
+   tempo), `KEY` (follow session key) and `QUANT` (`OFF | BEAT | BAR`, when a preview starts).
+2. **Sources** (left column): the tree above, with counts, and `+ FOLDER`.
+3. **Find:** search (FTS on name, path, tags), then the filter line: `TYPE` tray (`ALL | LOOPS | ONE-SHOTS`), `BPM`
+   range in two wells, `KEY` menu plus a **`FITS SESSION`** toggle (same key, relative, ±1 on the Camelot wheel),
+   `BARS`, `ENERGY`, and a row of tag chips.
+4. **Results table:** play key, mini waveform, name, type, BPM, key (Camelot), bars or root note, tags, energy, rating.
+   Arrow keys move and audition (Loopcloud's habit). Space plays and stops. `F` toggles favourite. Rows that fit the
+   session key get a quiet blue key cell. Rows still being analysed show "…" in their cells.
+5. **Preview:** a large waveform with the beat grid and slice markers; sample tempo → DAW tempo; key → session key,
+   with the shift in semitones and a manual `− / +` transpose; `REVERSE`; `LOOP`; level; `TO LAYER A–D`; and a
+   **drag handle** that renders the processed audio (stretched, pitched, trimmed) to a WAV and starts an OS drag
+   (`DragAndDropContainer::performExternalDragDropOfFiles`). Renders go to a cache folder that the user can clear.
+6. **Inspector** (right column): file facts, analysis readings with their confidence, filename readings if they
+   differ, tags (editable), collections, and `SHOW IN EXPLORER`.
+
+**Edit view (layers):** four lanes, A–D, each holding one sample in the session tempo and key, with trim, slice
+(at hits from `TransientDetector`), per-slice mute/reverse, fade, gain, pan and semitone shift. Each lane can go to
+Link's main output or to its own aux output. `DRAG ALL` renders the mix, and `DRAG STEMS` renders one WAV per lane.
+
+---
+
+## 6. NuvoCrate Link (VST3)
+
+Small, fixed size (about 580 × 220 logical px), in the same MOUSE look. Effect plugin, stereo in/out plus 4 stereo
+aux outs (`Layer A–D`). Mono-in/stereo-out hosts are handled.
+
+- **Header:** wordmark, a link dot (green: linked; amber: app open, this is not the session master; grey: app not
+  running), `OPEN APP`.
+- **Readouts (wells):** host tempo, bar.beat, session key + Camelot + confidence ring.
+- **KEY SOURCE tray:** `LISTEN | TRACK NAME | MANUAL`, with `LOCK` beside it (holds the current key).
+- **ROLE tray:** `SESSION | OUTPUT ONLY`. One instance per DAW project is SESSION. Making a second one SESSION hands
+  the role over.
+- **OUTPUT tray:** `MIX | A | B | C | D` (what this instance's main out plays), plus `AUX` (send each layer to its own
+  aux pair).
+- **Now playing:** sample name, a small waveform with a playhead, the output meter, and an underrun flag in red.
+- **INPUT** toggle: pass the track's own audio through (default on), or replace it.
+- State saved with the DAW project: key source, manual key, role, output, latency.
+
+**Build:** JUCE (the same version as NuvoDeck and ModeMatch), VST3 first (the VST3 SDK is MIT since 3.8). AU and
+CLAP come later through ModeMatch's existing CMake setup and clap-juce-extensions. Validate with pluginval at
+strictness 10, as in ModeMatch's CI.
+
+---
+
+## 7. Phases
+
+| Phase                           | Delivers                                                                                                                                                                                                                                                            | Done when                                                                                                                                  |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| **0. `nuvo-analysis`**          | Shared library extracted from NuvoDeck and ModeMatch. Loop tempo and the filename parser. A one-shot root from YIN. `nuvocrate-cli --analyze <file/folder>`.                                                                                                        | NuvoDeck and ModeMatch build against it with their tests green. A labelled test set of ~500 samples scores ≥ 95% BPM (±0.5) and ≥ 85% key (MIREX weighted). |
+| **1. Library + browser**        | SQLite library, watched folders, analysis pool, sources tree, find and filters, table, plain preview (no DAW), inspector, tags, collections.                                                                                                                         | A 100k-file library scrolls and filters in < 50 ms per keystroke. Unplugging and replugging a drive keeps every row.                       |
+| **2. Link v1**                  | VST3 plugin, pipe + shared memory, session master, tempo/ppq sync, `MANUAL` and `TRACK NAME` keys, stretched and pitched preview into the DAW, `QUANT` start, drag-render to the DAW.                                                                                | Previews land on the grid within ±1 ms in Ableton Live, Bitwig, Cubase, Studio One, Reaper and FL Studio at 44.1/48/96 kHz. pluginval passes. |
+| **3. Listen + layers**          | `LISTEN` key source (ModeMatch streaming), the Edit view with 4 layers, aux outputs, `DRAG ALL` / `DRAG STEMS`.                                                                                                                                                     | The listened key matches ModeMatch's shown key on the ModeMatch test songs.                                                                |
+| **4. Similar + polish**         | Feature vectors (chroma, spectral shape, onset profile, MFCC-like bands) and "find similar", duplicates view, smart collections, macOS build (AU).                                                                                                                  | User testing.                                                                                                                              |
+
+---
+
+## 8. Risks
+
+- **Clock drift between app and DAW:** the app never runs its own clock. Every rendered block is placed by the host
+  sample position in the last `transport` message. Large jumps (loop, seek) flush the ring, and the plugin crossfades
+  over 5 ms.
+- **Several DAWs at once,** or two projects open: each DAW process has its own session master. The app follows the one
+  the user last touched, shown in the DAW strip.
+- **The app's audio device** (headphones preview while no DAW is linked) and Link output must not both play: when a
+  session master is linked, preview goes through Link only, unless `CUE TO PHONES` is set.
+- **Licence:** NuvoCrate, NuvoCrate Link and `nuvo-analysis` are AGPL-3.0, like ModeMatch (decision 6). Code taken
+  from NuvoDeck is published under AGPL-3.0 when it moves, as `KeyDetector` already was in ModeMatch. Everything
+  bundled must be compatible: Signalsmith Stretch and Linear (MIT), SQLite (public domain), the VST3 SDK (MIT since
+  3.8) and JUCE (AGPL-3.0 or commercial) all are. Each repo carries `LICENSE`, `CONTRIBUTING.md` and
+  `THIRD_PARTY_NOTICES.md` in ModeMatch's form.
+- **Formats:** WAV, AIFF, FLAC, MP3 and OGG through JUCE. REX2 needs the Propellerhead SDK (licence): leave it out of
+  v1.
+
+---
+
+## 9. Decisions (owner, 2026-12-06)
+
+1. **Name:** NuvoCrate (app) and NuvoCrate Link (VST3) for now. Check the trademark before release, as was done for
+   Mode Match.
+2. **Scope:** a standalone app plus the VST3 companion only. Integration with NuvoDeck (for example NuvoDeck's
+   Samples tree reading NuvoCrate's database) is deferred. Keep the database schema and `nuvo-analysis` free of
+   NuvoCrate-only assumptions so that integration stays possible later.
+3. **Session key:** LISTEN is the default key source, with Link on the master bus. The ~30 s settle time is accepted.
+   ARA 2 ("key of the selected DAW clip") is not planned.
+4. **Database:** one per computer (in the app's data folder), not one per sample drive. Paths stay drive-relative so a
+   drive keeps its rows when its letter or mount point changes.
+5. **Plan defaults accepted:** SQLite + FTS5 for the library, a named pipe for control, a shared-memory ring for audio,
+   a fixed reported latency, the loop-tempo rule (whole bars, filename as a cross-check), 4 layers, and the phase
+   order in section 7.
+
+6. **Licence:** NuvoCrate and NuvoCrate Link use the same licence as ModeMatch: GNU AGPL-3.0. `nuvo-analysis` does
+   too, so it can take ModeMatch's code unchanged. See section 8.
+
+---
+
+## 10. IP & licensing checklist (not legal advice; have an IP attorney confirm before commercial release)
+
+| Item | Status / action |
+|---|---|
+| Product names | "NuvoCrate" and "NuvoCrate Link" are working names. **Owner to do:** a trademark search in class 9 (software) and 15 (musical instruments), as was done for Mode Match. "Link" alone is Ableton's ("Ableton Link"); keep it only as part of the full name and never as "Link sync". |
+| Loopcloud (Loopmasters / Focusrite) | No code, assets, artwork, icons, names or text copied. The workflow ideas (filter browser, DAW-synced preview, layers, drag to DAW, a plugin that streams audio) are ideas, which copyright doesn't protect. The look is NuvoDeck's own. Never use "Loopcloud" in the product, store page or marketing except as a plain comparison, if at all. **Owner to do:** a quick patent search on "streaming audio from a host application into a DAW plugin in tempo sync" (Loopcloud, and the long-retired ReWire). |
+| Mixed In Key / "Camelot" | MIK trademark. Codes shown descriptively, as in NuvoDeck and Mode Match. Credited in THIRD_PARTY_NOTICES.md. Keep "Camelot" out of names and headlines. |
+| NuvoDeck and Mode Match code | Same author. Confirm it is owned outright (no employer or client claim). Moved into `libs/nuvo-analysis` under AGPLv3, as Mode Match already does; NuvoDeck itself stays closed. |
+| Contributions | CONTRIBUTING.md carries Mode Match's terms (AGPLv3 plus a relicence grant to the maintainer), so outside work can still go back into NuvoDeck. |
+| JUCE | Used under its AGPLv3 option; binaries are AGPLv3. |
+| VST3 SDK | MIT since 3.8 (the copy in JUCE 9). The VST name and logo follow Steinberg's usage guidelines. |
+| Signalsmith Stretch, Signalsmith Linear | MIT. Licence texts in `third_party/signalsmith/`, listed in THIRD_PARTY_NOTICES.md. **To do at release:** ship both licence texts in the zip and show them in an About box. |
+| SQLite | Public domain. |
+| Inter font | SIL OFL 1.1. Licence text beside the fonts; ship it in the release zip. |
+| Key profiles (Krumhansl, Temperley) | Published research data; cited in THIRD_PARTY_NOTICES.md. |
+| User samples | The app only reads the user's files and never uploads, copies or redistributes them. Drag renders are made from the user's own files on the user's machine. |
+| REX2 | Not supported (the SDK is licensed separately). |
+
+---
+
+## 11. Status (2026-12-06)
+
+Built and tested on Windows (Visual Studio 2026, JUCE 9.0.1). Everything below has a test unless marked otherwise.
+
+| Phase | State |
+|---|---|
+| **0. `nuvo-analysis`** | **Done here.** Library extracted (NuvoDeck's tempo, key, energy and warp code; Mode Match's `rk::` key engine), loop tempo, filename parser, YIN root, one-shot kind, similarity features. `nuvocrate_cli --analyze` and `--benchmark labels.csv`. Mode Match's own test suite passes when built against it. **Not done (needs the owner):** moving NuvoDeck and Mode Match themselves onto the library (their repos were left untouched), and the ~500-sample labelled benchmark. |
+| **1. Library + browser** | **Done.** SQLite + FTS5 library (one per computer, drive-relative paths), scanner with analysis pool and what's-on-screen-first priority, sources, find and filters, results, preview, inspector, tags, collections, smart collections (SAVE), duplicates. 100,000 rows: every filter, including the id query and the visible rows, under 30 ms (target 50) in `NuvoCrateCoreTests`. Files that go missing keep their rows, tags and ratings (tested); paths are stored per volume serial, but unplugging a real drive has not been tried. |
+| **2. Link v1** | **Built.** VST3, control socket, shared-memory ring, SESSION role, tempo/ppq sync, MANUAL and TRACK NAME keys, stretched and pitched preview, OFF/BEAT/BAR start, drag-render. Tested in-process and with the built `.vst3` loaded through JUCE's VST3 host: hello, role, latency reported, hits on the beat within 2 samples after compensation, INPUT pass-through exact. **Not done (needs the owner):** the ±1 ms check in real DAWs (Live, Bitwig, Cubase, Studio One, Reaper, FL Studio) at 44.1/48/96 kHz. pluginval runs in `.github/workflows/build.yml`; not run locally (not installed). |
+| **3. Listen + layers** | **Built.** LISTEN (Mode Match's streaming key analyser on the plugin's input), EDIT view with layers A-D, aux outputs, DRAG ALL and STEMS. **Not done:** the "matches Mode Match on its test songs" check (the songs are not in the repo). |
+| **4. Similar + polish** | **Mostly built.** Feature vectors and "Find similar sounds", duplicates, smart collections. **Not done:** macOS build and AU (needs a Mac). |
+
+### Changes from the plan above
+
+- **Control channel:** a localhost TCP socket (127.0.0.1:52881, `juce::InterprocessConnection`), not a named pipe: the
+  same code on Windows and macOS. Audio still goes through the shared-memory ring.
+- **Latency:** fixed per instance at `max(2048, next power of two ≥ 2 × max block)` samples, not 1024: 1024 was not
+  enough headroom at large host buffers. Not user-settable yet.
+- **Offline bounce:** Link waits up to 500 ms per block for the app instead of only warning, so a bounce usually
+  carries the preview. The editor shows "bouncing"; dragging is still the reliable way.
+- **Hear in the app too** (the plan's `CUE TO PHONES`): the setting exists, but while a DAW is linked the app's own
+  device stays silent. Stub.
+- **Link's now-playing** shows the name and a meter, not a waveform with a playhead.
+- **EDIT lanes:** 16-step slice mutes, but no trim or per-slice reverse yet.
+- **Dragging a results row** gives the original file; the preview's DRAG handle gives the processed render (tempo,
+  key, layers).
+- **Tempo cross-check:** a filename tempo at half or double the detected one counts as agreement, not a disagreement.
+- **One-shot roots:** YIN's floor is 40 Hz, so a root below E1 reads an octave (or a harmonic) up. Left as in
+  Mode Match's code.
+- **Rendering quality (fixed 2026-12-06):** a sample whose rate differed from the DAW's or the device's came out at
+  the wrong pitch and garbled (the rate change was folded into the stretch's transpose). Now the stretch runs only for
+  a real tempo or key change, at the file's rate, and the rate change is a separate windowed-sinc resample; the players
+  read with a 16-tap windowed sinc instead of linear interpolation and wrap loops without a sub-sample jump. Sine tests
+  in `NuvoAnalysisTests` and `NuvoCrateCoreTests` hold it (> 90 dB clean through the player).
+- **Schema v2:** waveform, features and onsets live in `sample_data`, out of the rows the browser scans. A v1 → v2
+  migration is in `LibraryDatabase::migrate` (no v1 library exists outside tests).
+
+### Needs the owner
+
+1. Trademark search for the names, and an IP attorney's look before a commercial release (section 10).
+2. A labelled set of your own samples (`path,bpm,key` CSV) for `nuvocrate_cli --benchmark`, the phase 0 accuracy gate.
+3. Testing in real DAWs: timing, LISTEN on the master bus, OUTPUT ONLY tracks, bounce, saved projects.
+4. The macOS build (AU, signing, notarisation), on a Mac.
+5. Moving NuvoDeck and Mode Match onto `libs/nuvo-analysis` (their repos were not changed).
+6. A git repository and a GitHub remote, so the CI workflow runs (this folder is not under git).

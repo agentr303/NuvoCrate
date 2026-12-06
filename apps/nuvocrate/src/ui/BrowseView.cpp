@@ -1,0 +1,1570 @@
+#include "BrowseView.h"
+
+#include <nuvo/analysis/SampleAnalyzer.h>
+#include <nuvo/analysis/rk/KeyTypes.h>
+
+#include "TopBar.h"
+
+namespace nuvocrate
+{
+juce::String bpmText(double bpm)
+{
+    if (bpm <= 0.0)
+        return "-";
+    return std::abs(bpm - std::round(bpm)) < 0.05 ? juce::String(juce::roundToInt(bpm)) : juce::String(bpm, 1);
+}
+
+juce::String noteText(double midi) { return midi < 0.0 ? juce::String("-") : nuvo::analysis::noteNameWithOctave(midi); }
+
+namespace
+{
+enum Columns { colPlay = 1, colWave, colName, colType, colBpm, colKey, colBars, colTags, colEnergy, colRating };
+
+juce::String typeText(const SampleRow& r)
+{
+    if (r.status == SampleStatus::pending)
+        return "...";
+    juce::String t = r.type == 2 ? "Loop" : r.type == 1 ? "One-shot" : "?";
+    return t;
+}
+
+const char* kindNames[] = { "", "drums", "tonal", "fx", "vocal" };
+
+// Collections a sample can be put in by hand (a smart one fills itself).
+std::vector<Collection> plainCollections(LibraryDatabase& db)
+{
+    auto all = db.collections();
+    all.erase(std::remove_if(all.begin(), all.end(), [](const Collection& c) { return c.smartQuery.isNotEmpty(); }), all.end());
+    return all;
+}
+
+void stars(juce::Graphics& g, juce::Rectangle<float> r, int rating, juce::Colour on, juce::Colour off)
+{
+    const float w = r.getHeight();
+    for (int i = 0; i < 5; ++i)
+        drawIcon(g, i < rating ? "starOn" : "star", juce::Rectangle<float>(r.getX() + i * (w + 1.0f), r.getY(), w, w),
+                 i < rating ? on : off);
+}
+} // namespace
+
+// ======================================================================================================================
+// Sources
+// ======================================================================================================================
+SourcesPanel::SourcesPanel(BrowseView& o) : Module("SOURCES"), owner(o)
+{
+    list.setModel(this);
+    list.setRowHeight(24);
+    list.setColour(juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
+    list.setOutlineThickness(0);
+    addAndMakeVisible(list);
+    addFolderKey = makeKey(*this, keys, "FOLDER", "Add a folder of samples to the library (read only: files are never moved)", "plus");
+    newCollection = makeKey(*this, keys, "COLLECTION", "A new, empty collection", "plus");
+    addFolderKey->onClick = [this] { addFolder(); };
+    newCollection->onClick = [this] {
+        auto* w = new juce::AlertWindow("New collection", {}, juce::MessageBoxIconType::NoIcon);
+        w->addTextEditor("name", "Collection " + juce::String(owner.core.db.collections().size() + 1));
+        w->addButton("Create", 1, juce::KeyPress(juce::KeyPress::returnKey));
+        w->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+        w->enterModalState(true, juce::ModalCallbackFunction::create([this, w](int r) {
+            if (r == 1 && w->getTextEditorContents("name").trim().isNotEmpty())
+                owner.core.db.createCollection(w->getTextEditorContents("name").trim(), theme::layerColour(static_cast<int>(owner.core.db.collections().size())).getARGB());
+            refresh();
+        }), true);
+    };
+    refresh();
+}
+
+void SourcesPanel::addFolder()
+{
+    chooser = std::make_unique<juce::FileChooser>("Add a sample folder", juce::File::getSpecialLocation(juce::File::userMusicDirectory));
+    chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories, [this](const juce::FileChooser& fc) {
+        const auto f = fc.getResult();
+        if (f.isDirectory())
+        {
+            const auto id = owner.core.scanner.addRoot(f);
+            owner.selectSource(Filter::Source::root, id);
+        }
+        refresh();
+    });
+}
+
+void SourcesPanel::refresh()
+{
+    auto& db = owner.core.db;
+    items.clear();
+    items.push_back({ Item::header, "LIBRARY" });
+    items.push_back({ Item::source, "All samples", db.countAll(), false, Filter::Source::all });
+    items.push_back({ Item::source, "Favourites", -1, false, Filter::Source::favourites });
+    items.push_back({ Item::source, "Recently played", -1, false, Filter::Source::recent });
+    items.push_back({ Item::source, "Dragged to DAW", -1, false, Filter::Source::dragged });
+    items.push_back({ Item::header, "FOLDERS" });
+    for (const auto& r : db.roots())
+    {
+        Item root { Item::source, r.name, r.count, false, Filter::Source::root, r.id };
+        root.offline = ! r.online;
+        items.push_back(root);
+        if (owner.filter.source == Filter::Source::root || owner.filter.source == Filter::Source::folder)
+            if (owner.filter.sourceId == r.id)
+                for (const auto& [name, count] : db.topFolders(r.id))
+                {
+                    items.push_back({ Item::source, name, count, true, Filter::Source::folder, r.id, name });
+                }
+    }
+    items.push_back({ Item::header, "COLLECTIONS" });
+    for (const auto& c : db.collections())
+    {
+        Item it { Item::source, c.name, c.count, false, Filter::Source::collection, c.id };
+        it.swatch = juce::Colour(c.colour);
+        items.push_back(it);
+    }
+    items.push_back({ Item::header, "TOOLS" });
+    items.push_back({ Item::source, "Duplicates", -1, false, Filter::Source::duplicates });
+    list.updateContent();
+    list.repaint();
+    int total = 0;
+    for (const auto& r : db.roots())
+        total += r.count;
+    setTitle("SOURCES", {}, juce::String(total));
+}
+
+bool SourcesPanel::isCurrent(const Item& it) const
+{
+    const auto& f = owner.filter;
+    if (it.kind != Item::source || it.src != f.source)
+        return false;
+    if (it.src == Filter::Source::folder)
+        return it.id == f.sourceId && it.folder == f.folderPrefix;
+    if (it.src == Filter::Source::root || it.src == Filter::Source::collection)
+        return it.id == f.sourceId;
+    return true;
+}
+
+void SourcesPanel::paintListBoxItem(int row, juce::Graphics& g, int w, int h, bool)
+{
+    if (row < 0 || row >= static_cast<int>(items.size()))
+        return;
+    const auto& it = items[static_cast<std::size_t>(row)];
+    auto r = juce::Rectangle<int>(0, 0, w, h);
+    if (it.kind == Item::header)
+    {
+        paintCaption(g, r.withTrimmedLeft(8).withTrimmedTop(8), it.text);
+        return;
+    }
+    if (isCurrent(it))
+    {
+        g.setColour(theme::selected);
+        g.fillRoundedRectangle(r.toFloat().reduced(0, 1), 5.0f);
+    }
+    r.removeFromLeft(it.sub ? 24 : 8);
+    r.removeFromRight(8);
+    if (! it.swatch.isTransparent())
+    {
+        g.setColour(it.swatch);
+        g.fillRoundedRectangle(r.removeFromLeft(8).withSizeKeepingCentre(8, 8).toFloat(), 2.0f);
+        r.removeFromLeft(7);
+    }
+    if (it.count >= 0)
+    {
+        g.setFont(theme::medium(10.0f));
+        g.setColour(theme::t3);
+        g.drawText(it.offline ? "offline" : juce::String(it.count), r.removeFromRight(56), juce::Justification::centredRight, false);
+    }
+    g.setFont(theme::medium(12.0f));
+    g.setColour(it.offline ? theme::t3 : it.sub ? theme::t2 : theme::t1);
+    g.drawText(it.text, r, juce::Justification::centredLeft, true);
+}
+
+void SourcesPanel::listBoxItemClicked(int row, const juce::MouseEvent& e)
+{
+    if (row < 0 || row >= static_cast<int>(items.size()))
+        return;
+    const auto it = items[static_cast<std::size_t>(row)];
+    if (it.kind == Item::header)
+        return;
+    if (e.mods.isPopupMenu())
+    {
+        if (it.src == Filter::Source::root)
+            showRootMenu(it);
+        else if (it.src == Filter::Source::collection)
+            showCollectionMenu(it);
+        return;
+    }
+    owner.selectSource(it.src, it.id, it.folder);
+}
+
+void SourcesPanel::showRootMenu(const Item& it)
+{
+    juce::PopupMenu m;
+    m.addItem(1, "Rescan now");
+    m.addItem(2, "Show in Explorer");
+    m.addSeparator();
+    m.addItem(3, "Remove from library (files stay where they are)");
+    m.showMenuAsync({}, [this, it](int r) {
+        if (r == 1)
+            owner.core.scanner.rescanNow();
+        else if (r == 2)
+        {
+            if (const auto root = owner.core.db.root(it.id))
+                root->folder.startAsProcess();
+        }
+        else if (r == 3)
+        {
+            owner.core.db.removeRoot(it.id);
+            owner.selectSource(Filter::Source::all);
+        }
+        refresh();
+    });
+}
+
+void SourcesPanel::showCollectionMenu(const Item& it)
+{
+    juce::PopupMenu m;
+    m.addItem(1, "Rename...");
+    m.addItem(2, "Delete collection (not its samples)");
+    m.showMenuAsync({}, [this, it](int r) {
+        if (r == 1)
+        {
+            auto* w = new juce::AlertWindow("Rename collection", {}, juce::MessageBoxIconType::NoIcon);
+            w->addTextEditor("name", it.text);
+            w->addButton("Rename", 1, juce::KeyPress(juce::KeyPress::returnKey));
+            w->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+            w->enterModalState(true, juce::ModalCallbackFunction::create([this, w, id = it.id](int res) {
+                if (res == 1)
+                    owner.core.db.renameCollection(id, w->getTextEditorContents("name").trim());
+                refresh();
+            }), true);
+        }
+        else if (r == 2)
+        {
+            owner.core.db.deleteCollection(it.id);
+            owner.selectSource(Filter::Source::all);
+            refresh();
+        }
+    });
+}
+
+void SourcesPanel::resized()
+{
+    auto r = content();
+    auto bottom = r.removeFromBottom(theme::keyHeight);
+    addFolderKey->setBounds(bottom.removeFromLeft(bottom.getWidth() / 2 - 2));
+    bottom.removeFromLeft(4);
+    newCollection->setBounds(bottom);
+    r.removeFromBottom(6);
+    list.setBounds(r.withTrimmedTop(-4));
+}
+
+// ======================================================================================================================
+// Find
+// ======================================================================================================================
+FindPanel::FindPanel(BrowseView& o) : Module("FIND"), owner(o)
+{
+    search.setTextToShowWhenEmpty("Search names, folders and tags", theme::t3);
+    search.setFont(theme::body(12.5f));
+    search.setIndents(28, 6);
+    search.onTextChange = [this] {
+        owner.filter.text = search.getText();
+        changed();
+    };
+    search.onEscapeKey = [this] { search.setText({}, true); };
+    search.onReturnKey = [this] { owner.results.focusTable(); };
+    addAndMakeVisible(search);
+
+    addAndMakeVisible(type);
+    type.onChange = [this](int t) {
+        owner.filter.type = t;
+        changed();
+    };
+    for (auto* e : { &bpmMin, &bpmMax })
+    {
+        e->setInputRestrictions(5, "0123456789.");
+        e->setJustification(juce::Justification::centred);
+        e->setFont(theme::semiBold(12.0f));
+        e->setTextToShowWhenEmpty(e == &bpmMin ? "min" : "max", theme::t3);
+        e->onTextChange = [this] {
+            owner.filter.bpmMin = bpmMin.getText().getDoubleValue();
+            owner.filter.bpmMax = bpmMax.getText().getDoubleValue();
+            changed();
+        };
+        addAndMakeVisible(e);
+    }
+    keyButton = makeKey(*this, keys, "ANY KEY", "Only samples in this key (and its relative)");
+    keyButton->getProperties().set(look::opensMenu, true);
+    keyButton->onClick = [this] {
+        showKeyPicker(*keyButton, owner.filter.key, true, "Any key", [this](int k) {
+            if (k < -1)
+                return;
+            owner.filter.key = k;
+            syncFromFilter();
+            changed();
+        });
+    };
+    fits = makeKey(*this, keys, "FITS SESSION", "Only samples that fit the session key: the same key, its relative, or a step on the Camelot wheel. Drums always fit.");
+    fits->setClickingTogglesState(true);
+    fits->onClick = [this] {
+        owner.filter.fitsSession = fits->getToggleState();
+        changed();
+    };
+    for (int bars : { 1, 2, 4, 8 })
+    {
+        auto* b = makeKey(*this, barKeys, juce::String(bars), "Loops of " + juce::String(bars) + (bars == 1 ? " bar" : " bars"));
+        b->getProperties().set(look::inTray, true);
+        b->setClickingTogglesState(true);
+        b->onClick = [this, b, bars] {
+            if (b->getToggleState())
+                owner.filter.bars.insert(bars);
+            else
+                owner.filter.bars.erase(bars);
+            changed();
+        };
+    }
+    energy = makeKey(*this, keys, "ANY", "Energy, 1 to 10 (from the library's own spread)");
+    energy->getProperties().set(look::opensMenu, true);
+    energy->onClick = [this] {
+        juce::PopupMenu m;
+        m.addItem(1, "Any energy", true, owner.filter.energyMin <= 1 && (owner.filter.energyMax == 0 || owner.filter.energyMax >= 10));
+        m.addItem(2, "Low (1-3)");
+        m.addItem(3, "Mid (4-7)");
+        m.addItem(4, "High (8-10)");
+        m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(energy), [this](int r) {
+            if (r == 0)
+                return;
+            const int lo[] = { 0, 0, 1, 4, 8 }, hi[] = { 0, 0, 3, 7, 10 };
+            owner.filter.energyMin = lo[r];
+            owner.filter.energyMax = hi[r];
+            syncFromFilter();
+            changed();
+        });
+    };
+    clear = makeKey(*this, keys, "CLEAR", "Clear the search and every filter");
+    clear->getProperties().set(look::dim, true);
+    clear->onClick = [this] {
+        const auto src = owner.filter.source;
+        const auto id = owner.filter.sourceId;
+        const auto folder = owner.filter.folderPrefix;
+        const auto sort = owner.filter.sortColumn;
+        const bool asc = owner.filter.sortAscending;
+        owner.filter = {};
+        owner.filter.source = src;
+        owner.filter.sourceId = id;
+        owner.filter.folderPrefix = folder;
+        owner.filter.sortColumn = sort;
+        owner.filter.sortAscending = asc;
+        syncFromFilter();
+        changed();
+    };
+    save = makeKey(*this, keys, "SAVE", "Save this search as a smart collection: it fills itself as new samples match");
+    save->getProperties().set(look::dim, true);
+    save->onClick = [this] {
+        auto* w = new juce::AlertWindow("Save as smart collection", "Samples that match this search now and later.", juce::MessageBoxIconType::NoIcon);
+        w->addTextEditor("name", owner.filter.text.isNotEmpty() ? owner.filter.text : juce::String("Smart collection"));
+        w->addButton("Save", 1, juce::KeyPress(juce::KeyPress::returnKey));
+        w->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+        w->enterModalState(true, juce::ModalCallbackFunction::create([this, w](int r) {
+            if (r != 1 || w->getTextEditorContents("name").trim().isEmpty())
+                return;
+            auto f = owner.filter;
+            if (f.source == Filter::Source::similar)
+                f.source = Filter::Source::all;
+            const auto id = owner.core.db.createCollection(w->getTextEditorContents("name").trim(), theme::accent.getARGB(),
+                                                           juce::JSON::toString(f.toVar(), true));
+            owner.filter = {};
+            owner.filter.limit = 500000;
+            syncFromFilter();
+            owner.selectSource(Filter::Source::collection, id);
+        }), true);
+    };
+    addAndMakeVisible(tagRow);
+    refreshTags();
+}
+
+void FindPanel::changed() { owner.filterChanged(); }
+
+void FindPanel::syncFromFilter()
+{
+    const auto& f = owner.filter;
+    if (search.getText() != f.text)
+        search.setText(f.text, false);
+    type.setSelected(f.type);
+    bpmMin.setText(f.bpmMin > 0 ? bpmText(f.bpmMin) : juce::String(), false);
+    bpmMax.setText(f.bpmMax > 0 ? bpmText(f.bpmMax) : juce::String(), false);
+    keyButton->setButtonText(f.key >= 0 ? rk::camelotCode(f.key) + " " + rk::keyShortName(f.key) : juce::String("ANY KEY"));
+    keyButton->setToggleState(f.key >= 0, juce::dontSendNotification);
+    fits->setToggleState(f.fitsSession, juce::dontSendNotification);
+    const int barsList[] = { 1, 2, 4, 8 };
+    for (int i = 0; i < barKeys.size(); ++i)
+        barKeys[i]->setToggleState(f.bars.count(barsList[i]) != 0, juce::dontSendNotification);
+    const bool anyEnergy = f.energyMin <= 1 && (f.energyMax == 0 || f.energyMax >= 10);
+    energy->setButtonText(anyEnergy ? juce::String("ANY") : juce::String(juce::jmax(1, f.energyMin)) + "-" + juce::String(f.energyMax));
+    energy->setToggleState(! anyEnergy, juce::dontSendNotification);
+    for (auto* chip : tagChips)
+        chip->setToggleState(f.tags.contains(chip->getButtonText()), juce::dontSendNotification);
+}
+
+void FindPanel::refreshTags()
+{
+    auto tags = owner.core.db.allTags(14);
+    juce::StringArray current;
+    for (auto* c : tagChips)
+        current.add(c->getButtonText());
+    for (const auto& t : owner.filter.tags)
+        tags.addIfNotAlreadyThere(t);
+    if (tags == current)
+        return;
+    tagChips.clear();
+    for (const auto& t : tags)
+    {
+        auto* chip = makeKey(tagRow, tagChips, t, "Only samples tagged " + t);
+        chip->getProperties().set(look::chip, true);
+        chip->setClickingTogglesState(true);
+        chip->setToggleState(owner.filter.tags.contains(t), juce::dontSendNotification);
+        chip->onClick = [this, chip] {
+            if (chip->getToggleState())
+                owner.filter.tags.addIfNotAlreadyThere(chip->getButtonText());
+            else
+                owner.filter.tags.removeString(chip->getButtonText());
+            changed();
+        };
+    }
+    resized();
+}
+
+void FindPanel::paint(juce::Graphics& g)
+{
+    Module::paint(g);
+    for (const auto& c : caps)
+    {
+        g.setFont(theme::caption(8.5f));
+        g.setColour(theme::t2);
+        g.drawText(c.text, c.r, juce::Justification::centredLeft, false);
+    }
+    if (owner.filter.fitsSession)
+        if (const auto st = owner.core.session.state(); st.key < 0)
+        {
+            g.setFont(theme::medium(10.0f));
+            g.setColour(theme::cue);
+            g.drawText("no session key yet", fits->getBounds().translated(0, theme::keyHeight).withHeight(10), juce::Justification::centred, false);
+        }
+}
+
+void FindPanel::paintOverChildren(juce::Graphics& g)
+{
+    drawIcon(g, "search", search.getBounds().removeFromLeft(28).toFloat().withSizeKeepingCentre(14, 14), theme::t3);
+}
+
+void FindPanel::resized()
+{
+    caps.clear();
+    auto r = content();
+    search.setBounds(r.removeFromTop(28));
+    r.removeFromTop(6);
+    auto line = r.removeFromTop(theme::keyHeight);
+    const auto cap = [&](const juce::String& text) {
+        const int w = juce::GlyphArrangement::getStringWidthInt(theme::caption(8.5f), text) + 4;
+        caps.push_back({ line.removeFromLeft(w), text });
+        line.removeFromLeft(4);
+    };
+    cap("TYPE");
+    type.setBounds(line.removeFromLeft(type.idealWidth() + 4));
+    line.removeFromLeft(12);
+    cap("BPM");
+    bpmMin.setBounds(line.removeFromLeft(44));
+    caps.push_back({ line.removeFromLeft(10), "-" });
+    bpmMax.setBounds(line.removeFromLeft(44));
+    line.removeFromLeft(12);
+    cap("KEY");
+    keyButton->setBounds(line.removeFromLeft(96));
+    line.removeFromLeft(4);
+    fits->setBounds(line.removeFromLeft(100));
+    line.removeFromLeft(12);
+    cap("BARS");
+    for (auto* b : barKeys)
+    {
+        b->setBounds(line.removeFromLeft(26));
+        line.removeFromLeft(2);
+    }
+    line.removeFromLeft(10);
+    cap("ENERGY");
+    energy->setBounds(line.removeFromLeft(54));
+    r.removeFromTop(6);
+    auto tags = r.removeFromTop(22);
+    clear->setBounds(tags.removeFromRight(56));
+    tags.removeFromRight(4);
+    save->setBounds(tags.removeFromRight(50));
+    tags.removeFromRight(8);
+    tagRow.setBounds(tags);
+    int x = 0;
+    for (auto* chip : tagChips)
+    {
+        const int w = juce::GlyphArrangement::getStringWidthInt(theme::semiBold(10.0f), chip->getButtonText()) + 20;
+        chip->setVisible(x + w <= tagRow.getWidth());
+        chip->setBounds(x, 0, w, 22);
+        x += w + 5;
+    }
+}
+
+// ======================================================================================================================
+// Results
+// ======================================================================================================================
+ResultsPanel::ResultsPanel(BrowseView& o) : Module("RESULTS"), owner(o)
+{
+    table.setModel(this);
+    table.setRowHeight(27);
+    table.setHeaderHeight(24);
+    table.setColour(juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
+    table.setMultipleSelectionEnabled(false);
+    auto& h = table.getHeader();
+    using F = juce::TableHeaderComponent::ColumnPropertyFlags;
+    const int fixed = F::visible | F::notResizable | F::notSortable;
+    h.addColumn({}, colPlay, 26, 26, 26, fixed);
+    h.addColumn({}, colWave, 96, 96, 96, fixed);
+    h.addColumn("NAME", colName, 260, 120, 2000, F::defaultFlags);
+    h.addColumn("TYPE", colType, 104, 60, 140, F::defaultFlags);
+    h.addColumn("BPM", colBpm, 56, 48, 80, F::defaultFlags);
+    h.addColumn("KEY", colKey, 112, 80, 160, F::defaultFlags);
+    h.addColumn("BARS / ROOT", colBars, 76, 60, 110, F::defaultFlags);
+    h.addColumn("TAGS", colTags, 150, 60, 600, F::visible | F::resizable);
+    h.addColumn("ENERGY", colEnergy, 54, 44, 80, F::defaultFlags);
+    h.addColumn("RATING", colRating, 70, 70, 80, F::defaultFlags);
+    h.setStretchToFitActive(true);
+    h.setSortColumnId(colName, true);
+    table.setOutlineThickness(0);
+    addAndMakeVisible(table);
+    setWantsKeyboardFocus(false);
+}
+
+void ResultsPanel::setIds(std::vector<juce::int64> newIds)
+{
+    const auto keep = table.getSelectedRow() >= 0 && table.getSelectedRow() < count() ? ids[static_cast<std::size_t>(table.getSelectedRow())] : juce::int64 { -1 };
+    ids = std::move(newIds);
+    cache.clear();
+    suppressAudition = true;
+    table.updateContent();
+    if (keep >= 0)
+        selectId(keep);
+    suppressAudition = false;
+    table.repaint();
+}
+
+const SampleRow* ResultsPanel::rowAt(int row) const
+{
+    if (row < 0 || row >= count())
+        return nullptr;
+    const auto id = ids[static_cast<std::size_t>(row)];
+    if (auto it = cache.find(id); it != cache.end())
+        return &it->second;
+    // Load the page around it in one go, and have the scanner analyse what is on screen first.
+    constexpr int page = 64;
+    if (cache.size() > 4096)
+        cache.clear();
+    const int from = row / page * page, to = std::min(count(), from + page);
+    std::vector<juce::int64> want;
+    for (int i = from; i < to; ++i)
+        if (! cache.contains(ids[static_cast<std::size_t>(i)]))
+            want.push_back(ids[static_cast<std::size_t>(i)]);
+    std::vector<juce::int64> pending;
+    for (auto& r : owner.core.db.rows(want))
+    {
+        if (r.status == SampleStatus::pending)
+            pending.push_back(r.id);
+        cache.emplace(r.id, std::move(r));
+    }
+    if (! pending.empty())
+        owner.core.scanner.prioritise(pending);
+    const auto it = cache.find(id);
+    return it != cache.end() ? &it->second : nullptr;
+}
+
+void ResultsPanel::selectId(juce::int64 id)
+{
+    for (int i = 0; i < count(); ++i)
+        if (ids[static_cast<std::size_t>(i)] == id)
+        {
+            table.selectRow(i, false, true);
+            return;
+        }
+    table.deselectAllRows();
+}
+
+std::optional<SampleRow> ResultsPanel::selectedRow() const
+{
+    if (const auto* r = rowAt(table.getSelectedRow()))
+        return *r;
+    return {};
+}
+
+void ResultsPanel::setStatus(const juce::String& l, const juce::String& r, float p)
+{
+    if (l == statusLeft && r == statusRight && std::abs(p - statusProgress) < 0.002f)
+        return;
+    statusLeft = l;
+    statusRight = r;
+    statusProgress = p;
+    repaint(0, getHeight() - 30, getWidth(), 30);
+}
+
+void ResultsPanel::paint(juce::Graphics& g)
+{
+    Module::paint(g);
+    auto c = content();
+    theme::paintWell(g, c.toFloat());
+    auto status = c.removeFromBottom(24);
+    g.setColour(theme::divider);
+    g.drawHorizontalLine(status.getY(), static_cast<float>(status.getX()), static_cast<float>(status.getRight()));
+    status = status.reduced(10, 0);
+    g.setFont(theme::medium(10.0f));
+    g.setColour(theme::t3);
+    if (statusProgress >= 0.0f)
+    {
+        auto bar = status.removeFromRight(70).withSizeKeepingCentre(70, 4).toFloat();
+        g.setColour(juce::Colour(0xff222222));
+        g.fillRoundedRectangle(bar, 2.0f);
+        g.setColour(theme::accent);
+        g.fillRoundedRectangle(bar.withWidth(bar.getWidth() * statusProgress), 2.0f);
+        status.removeFromRight(8);
+        g.setColour(theme::t3);
+    }
+    g.drawText(statusRight, status, juce::Justification::centredRight, true);
+    g.drawText(statusLeft, status, juce::Justification::centredLeft, true);
+    if (ids.empty())
+    {
+        g.setFont(theme::medium(12.0f));
+        const bool empty = owner.core.db.roots().empty();
+        g.drawText(empty ? "Add a folder of samples to begin: SOURCES, + FOLDER" : "Nothing matches. Loosen a filter, or CLEAR.",
+                   c.withTrimmedTop(24), juce::Justification::centred, true);
+    }
+}
+
+void ResultsPanel::resized()
+{
+    auto c = content();
+    c.removeFromBottom(24);
+    table.setBounds(c.reduced(0, 1));
+}
+
+void ResultsPanel::paintRowBackground(juce::Graphics& g, int row, int w, int h, bool selected)
+{
+    if (selected)
+        g.fillAll(theme::selected);
+    else if (row % 2 == 1)
+        g.fillAll(theme::rowAlt);
+    (void) w;
+    (void) h;
+}
+
+void ResultsPanel::paintCell(juce::Graphics& g, int row, int column, int w, int h, bool)
+{
+    const auto* found = rowAt(row);
+    if (found == nullptr)
+        return;
+    const auto& r = *found;
+    const auto area = juce::Rectangle<int>(0, 0, w, h).reduced(4, 0);
+    const bool pending = r.status == SampleStatus::pending;
+    const bool isPreview = r.id == owner.core.previewId();
+    const bool playing = isPreview && owner.core.engine.isPlaying(0);
+    g.setFont(theme::medium(11.5f));
+    switch (column)
+    {
+        case colPlay:
+            drawIcon(g, playing ? "stop" : "play", area.toFloat().withSizeKeepingCentre(12, 12), playing ? theme::play : theme::t3);
+            break;
+        case colWave:
+        {
+            if (pending || r.status == SampleStatus::error)
+                break;
+            const auto ov = owner.core.db.overview(r.id);
+            const auto b = area.toFloat().reduced(0, 5);
+            juce::Path p;
+            const int n = 64;
+            for (int i = 0; i < n; ++i)
+            {
+                int peak = 0;
+                for (int k = i * 4; k < i * 4 + 4; ++k)
+                    peak = std::max<int>(peak, ov[static_cast<std::size_t>(k)]);
+                const float v = std::max(0.5f, peak / 255.0f * b.getHeight() * 0.5f);
+                p.addRectangle(b.getX() + b.getWidth() * i / n, b.getCentreY() - v, b.getWidth() / n * 0.7f, 2 * v);
+            }
+            g.setColour(isPreview ? theme::waveMono : theme::t3.brighter(0.2f));
+            g.fillPath(p);
+            if (isPreview)
+            {
+                const float x = b.getX() + b.getWidth() * owner.core.engine.position(0);
+                g.setColour(theme::play);
+                g.fillRect(juce::Rectangle<float>(x - 0.5f, b.getY() - 2, 1.5f, b.getHeight() + 4));
+            }
+            break;
+        }
+        case colName:
+        {
+            g.setColour(r.online ? theme::t1 : theme::t3);
+            const auto name = r.name.upToLastOccurrenceOf(".", false, false);
+            const int nw = juce::GlyphArrangement::getStringWidthInt(g.getCurrentFont(), name);
+            g.drawText(name, area, juce::Justification::centredLeft, true);
+            if (r.folder.isNotEmpty() && nw + 12 < area.getWidth())
+            {
+                g.setFont(theme::body(10.5f));
+                g.setColour(theme::t3);
+                g.drawText(r.folder, area.withTrimmedLeft(nw + 6), juce::Justification::centredLeft, true);
+            }
+            break;
+        }
+        case colType:
+        {
+            g.setFont(theme::medium(10.5f));
+            g.setColour(theme::t2);
+            juce::String t = typeText(r);
+            if (! pending && r.kind > 0 && r.kind < 5)
+                t << juce::String(juce::CharPointer_UTF8(" \xc2\xb7"" ")) << kindNames[r.kind];
+            if (r.status == SampleStatus::error)
+                t = "can't read";
+            g.drawText(t, area, juce::Justification::centredLeft, true);
+            break;
+        }
+        case colBpm:
+        {
+            g.setColour(pending ? theme::t3 : theme::t1);
+            auto text = pending ? juce::String("...") : r.type == 2 ? bpmText(r.bpm) : juce::String("-");
+            auto a = area;
+            if (r.bpmDisagrees && ! pending)
+            {
+                g.setColour(theme::cue);
+                g.setFont(theme::bold(11.0f));
+                g.drawText("!", a.removeFromLeft(8), juce::Justification::centredLeft, false);
+                g.setFont(theme::medium(11.5f));
+                g.setColour(theme::t1);
+            }
+            g.drawText(text, a, juce::Justification::centredRight, false);
+            break;
+        }
+        case colKey:
+        {
+            if (pending)
+            {
+                g.setColour(theme::t3);
+                g.drawText("...", area, juce::Justification::centredLeft, false);
+                break;
+            }
+            auto a = area;
+            if (r.camelot.isNotEmpty())
+            {
+                theme::paintCamelot(g, a.removeFromLeft(30).withSizeKeepingCentre(30, 17).toFloat(), r.camelot, owner.fitsSession(r));
+                a.removeFromLeft(6);
+                g.setColour(theme::t1);
+                g.drawText(rk::keyShortName(r.key), a, juce::Justification::centredLeft, true);
+            }
+            else if (r.chord >= 0)
+            {
+                g.setColour(theme::t2);
+                g.drawText(rk::chordName(r.chord), a, juce::Justification::centredLeft, true);
+            }
+            else
+            {
+                g.setColour(theme::t3);
+                g.drawText(r.kind == 1 ? "drums" : "-", a, juce::Justification::centredLeft, true);
+            }
+            if (r.keyDisagrees)
+            {
+                g.setColour(theme::cue);
+                g.setFont(theme::bold(11.0f));
+                g.drawText("!", area, juce::Justification::centredRight, false);
+            }
+            break;
+        }
+        case colBars:
+        {
+            g.setColour(theme::t1);
+            juce::String t = "-";
+            if (! pending)
+            {
+                if (r.type == 2 && r.bars > 0.0)
+                    t = juce::String(r.bars, r.bars == std::floor(r.bars) ? 0 : 1) + (r.bars == 1.0 ? " bar" : " bars");
+                else if (r.rootMidi >= 0.0)
+                    t = noteText(r.rootMidi);
+                else
+                    t = juce::String(r.duration, 2) + " s";
+            }
+            g.drawText(t, area, juce::Justification::centredRight, false);
+            break;
+        }
+        case colTags:
+            g.setFont(theme::medium(10.5f));
+            g.setColour(theme::t2);
+            g.drawText(r.tags, area, juce::Justification::centredLeft, true);
+            break;
+        case colEnergy:
+        {
+            if (pending || r.energyRaw <= 0.0)
+                break;
+            const int level = owner.core.db.energyLevel(r.energyRaw);
+            auto b = area.withSizeKeepingCentre(area.getWidth(), 4).toFloat();
+            g.setColour(juce::Colour(0xff222222));
+            g.fillRoundedRectangle(b, 2.0f);
+            g.setColour(theme::t2);
+            g.fillRoundedRectangle(b.withWidth(b.getWidth() * level / 10.0f), 2.0f);
+            break;
+        }
+        case colRating:
+            stars(g, area.toFloat().withSizeKeepingCentre(64, 11), r.rating, theme::t1, theme::t3.withAlpha(0.5f));
+            if (r.favourite)
+                drawIcon(g, "heartOn", area.toFloat().removeFromRight(4).withX(static_cast<float>(area.getRight()) - 2.0f).withSizeKeepingCentre(9, 9),
+                         theme::slotB);
+            break;
+        default: break;
+    }
+}
+
+void ResultsPanel::cellClicked(int row, int column, const juce::MouseEvent& e)
+{
+    const auto* found = rowAt(row);
+    if (found == nullptr)
+        return;
+    const auto clicked = *found;
+    if (e.mods.isPopupMenu())
+    {
+        table.selectRow(row);
+        showRowMenu(row);
+        return;
+    }
+    if (column == colPlay)
+        owner.core.togglePreview(clicked);
+    else if (column == colRating)
+    {
+        const auto& r = clicked;
+        const auto cell = table.getCellPosition(colRating, row, true);
+        const int star = juce::jlimit(0, 5, (e.getEventRelativeTo(&table).x - cell.getX() - (cell.getWidth() - 64) / 2) / 13 + 1);
+        owner.core.db.setRating(r.id, star == r.rating ? 0 : star);
+        owner.detailChanged();
+    }
+}
+
+void ResultsPanel::cellDoubleClicked(int row, int, const juce::MouseEvent&)
+{
+    if (const auto* r = rowAt(row))
+        owner.core.preview(SampleRow(*r));
+}
+
+void ResultsPanel::returnKeyPressed(int row)
+{
+    if (const auto* r = rowAt(row))
+        owner.core.preview(SampleRow(*r));
+}
+
+void ResultsPanel::selectedRowsChanged(int)
+{
+    owner.selectionChanged(selectedRow(), ! suppressAudition);
+}
+
+void ResultsPanel::sortOrderChanged(int column, bool forwards)
+{
+    const char* names[] = { "", "", "", "name", "type", "bpm", "key", "bars", "tags", "energy", "rating" };
+    owner.filter.sortColumn = column >= 0 && column <= colRating ? names[column] : "name";
+    if (owner.filter.sortColumn == "tags")
+        owner.filter.sortColumn = "folder";
+    owner.filter.sortAscending = forwards;
+    owner.filterChanged();
+}
+
+bool ResultsPanel::keyPressed(const juce::KeyPress& k)
+{
+    const auto sel = selectedRow();
+    if (k == juce::KeyPress::spaceKey)
+    {
+        if (sel)
+            owner.core.togglePreview(*sel);
+        else if (owner.core.engine.isPlaying(0))
+            owner.core.stopPreview();
+        return true;
+    }
+    if (sel && (k.getTextCharacter() == 'f' || k.getTextCharacter() == 'F'))
+    {
+        owner.core.db.setFavourite(sel->id, ! sel->favourite);
+        owner.detailChanged();
+        return true;
+    }
+    if (sel && k.getTextCharacter() >= '0' && k.getTextCharacter() <= '5')
+    {
+        owner.core.db.setRating(sel->id, k.getTextCharacter() - '0');
+        owner.detailChanged();
+        return true;
+    }
+    return false;
+}
+
+juce::var ResultsPanel::getDragSourceDescription(const juce::SparseSet<int>& rows)
+{
+    // A row dragged out of the window: the file as it is on disk. (The preview's DRAG handle gives the processed one.)
+    if (rows.isEmpty())
+        return {};
+    const int row = rows[0];
+    const auto* r = rowAt(row);
+    if (r == nullptr || ! r->file.existsAsFile())
+        return {};
+    const auto file = r->file;
+    owner.core.db.noteDragged(r->id);
+    juce::MessageManager::callAsync([file] {
+        juce::DragAndDropContainer::performExternalDragDropOfFiles({ file.getFullPathName() }, false);
+    });
+    return {};
+}
+
+void ResultsPanel::showRowMenu(int row)
+{
+    const auto* found = rowAt(row);
+    if (found == nullptr)
+        return;
+    const auto r = *found;
+    juce::PopupMenu m, layers, collections;
+    m.addItem(1, "Play");
+    for (int i = 0; i < 4; ++i)
+        layers.addItem(10 + i, "Layer " + juce::String::charToString(static_cast<juce::juce_wchar>('A' + i)));
+    m.addSubMenu("Send to layer", layers);
+    const auto cols = plainCollections(owner.core.db);
+    for (std::size_t i = 0; i < cols.size(); ++i)
+        collections.addItem(100 + static_cast<int>(i), cols[i].name);
+    m.addSubMenu("Add to collection", collections, ! cols.empty());
+    m.addItem(2, "Find similar sounds");
+    m.addSeparator();
+    m.addItem(3, r.favourite ? "Remove from favourites" : "Favourite");
+    m.addItem(4, "Show in Explorer");
+    m.addItem(5, "Analyse again");
+    m.showMenuAsync({}, [this, r, cols](int res) {
+        if (res == 1)
+            owner.core.preview(r);
+        else if (res >= 10 && res < 14)
+            owner.core.toLayer(res - 10, r);
+        else if (res >= 100)
+            owner.core.db.addToCollection(cols[static_cast<std::size_t>(res - 100)].id, r.id);
+        else if (res == 2)
+            owner.selectSource(Filter::Source::similar, r.id);
+        else if (res == 3)
+            owner.core.db.setFavourite(r.id, ! r.favourite);
+        else if (res == 4)
+            r.file.revealToUser();
+        else if (res == 5)
+        {
+            owner.core.db.requestReanalysis(r.id);
+            owner.core.scanner.rescanNow();
+        }
+        owner.detailChanged();
+    });
+}
+
+// ======================================================================================================================
+// Preview
+// ======================================================================================================================
+void DragHandle::paint(juce::Graphics& g)
+{
+    auto r = getLocalBounds().toFloat();
+    const bool on = isEnabled();
+    g.setGradientFill(juce::ColourGradient(juce::Colour(0xff3a3a3a), 0, 0, juce::Colour(0xff2e2e2e), 0, r.getHeight(), false));
+    g.fillRoundedRectangle(r, theme::keyRadius);
+    g.setColour(juce::Colour(0x14ffffff));
+    g.drawHorizontalLine(0, theme::keyRadius, r.getWidth() - theme::keyRadius);
+    const auto c = on ? theme::t1 : theme::t3;
+    drawIcon(g, "drag", r.withHeight(r.getHeight() - 14).withSizeKeepingCentre(20, 20).translated(0, 0), c);
+    g.setColour(c);
+    g.setFont(theme::font(theme::boldFace(), 9.0f, 0.08f));
+    g.drawText(label, r.removeFromBottom(r.getHeight() * 0.5f - 6).translated(0, -2), juce::Justification::centred, false);
+}
+
+void DragHandle::mouseDrag(const juce::MouseEvent& e)
+{
+    if (dragging || e.getDistanceFromDragStart() < 6 || ! render || ! isEnabled())
+        return;
+    dragging = true;
+    setMouseCursor(juce::MouseCursor::WaitCursor);
+    const auto files = render();
+    setMouseCursor(juce::MouseCursor::DraggingHandCursor);
+    if (! files.isEmpty())
+        juce::DragAndDropContainer::performExternalDragDropOfFiles(files, false, this, [this] { dragging = false; });
+    else
+        dragging = false;
+}
+
+PreviewPanel::PreviewPanel(BrowseView& o) : Module("PREVIEW"), owner(o)
+{
+    addAndMakeVisible(wave);
+    wave.setEmptyText("Select a sample to hear it. Arrow keys move and play; space stops.");
+    playKey = makeKey(*this, keys, {}, "Play / stop (space)", "play");
+    playKey->onClick = [this] {
+        if (shown)
+            owner.core.togglePreview(*shown);
+    };
+    reverse = makeKey(*this, keys, "REV", "Play backwards", "reverse");
+    loop = makeKey(*this, keys, "LOOP", "Loop, or play once", "loop");
+    for (auto* b : { reverse, loop })
+    {
+        b->setClickingTogglesState(true);
+        b->onClick = [this] { pushSettings(); };
+    }
+    loop->setToggleState(true, juce::dontSendNotification);
+    for (int i = 0; i < 4; ++i)
+    {
+        const auto name = juce::String::charToString(static_cast<juce::juce_wchar>('A' + i));
+        auto* b = makeKey(*this, keys, name, "Send to layer " + name + " (EDIT)");
+        b->getProperties().set(look::litColour, static_cast<juce::int64>(theme::layerColour(i).getARGB()));
+        b->onClick = [this, i] {
+            if (shown)
+                owner.core.toLayer(i, *shown);
+        };
+        toLayer[static_cast<std::size_t>(i)] = b;
+    }
+    for (auto* w : { &tempoLine, &keyLine, &transpose })
+        addAndMakeVisible(w);
+    tempoLine.setTooltip("The sample's tempo, and the tempo it plays at");
+    keyLine.setTooltip("The sample's key, and the shift that fits it to the session key");
+    transpose.setTooltip("Your own shift, on top of the key match, in semitones");
+    transpose.onStep = [this](int d) {
+        userTranspose = juce::jlimit(-24, 24, userTranspose + juce::jlimit(-1, 1, d) * (std::abs(d) >= 10 ? 12 : 1));
+        pushSettings();
+    };
+    level.setSliderStyle(juce::Slider::LinearHorizontal);
+    level.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
+    level.setRange(-24.0, 6.0, 0.1);
+    level.setValue(0.0, juce::dontSendNotification);
+    level.setDoubleClickReturnValue(true, 0.0);
+    level.setColour(juce::Slider::trackColourId, theme::t2);
+    level.setTooltip("Preview level");
+    level.onValueChange = [this] { pushSettings(); };
+    addAndMakeVisible(level);
+    addAndMakeVisible(drag);
+    drag.setTooltip("Drag into your DAW: the sample as you hear it (tempo, key, reverse), as a WAV");
+    drag.setMouseCursor(juce::MouseCursor::DraggingHandCursor);
+    drag.render = [this]() -> juce::StringArray {
+        if (! shown)
+            return {};
+        if (owner.core.previewId() != shown->id || owner.core.engine.source(0) == nullptr
+            || owner.core.engine.source(0)->sampleId != shown->id)
+        {
+            juce::AudioFormatManager fm;
+            fm.registerBasicFormats();
+            auto src = loadSource(fm, *shown);
+            if (src == nullptr)
+                return {};
+            owner.core.engine.load(0, src, false);
+        }
+        const auto f = owner.core.renderPreviewForDrag();
+        return f.existsAsFile() ? juce::StringArray { f.getFullPathName() } : juce::StringArray {};
+    };
+    showSample({});
+    startTimerHz(30);
+}
+
+void PreviewPanel::pushSettings()
+{
+    auto s = owner.core.engine.settings(0);
+    s.reverse = reverse->getToggleState();
+    s.loop = loop->getToggleState();
+    s.transpose = userTranspose;
+    s.gain = juce::Decibels::decibelsToGain(static_cast<float>(level.getValue()));
+    owner.core.engine.setSettings(0, s);
+    wave.setReversed(s.reverse);
+    timerCallback();
+}
+
+void PreviewPanel::showSample(const std::optional<SampleRow>& row)
+{
+    shown = row;
+    const bool any = row.has_value();
+    for (auto* k : keys)
+        k->setEnabled(any);
+    drag.setEnabled(any && row->online);
+    if (! any)
+    {
+        wave.setOverview({}, false);
+        setTitle("PREVIEW");
+        return;
+    }
+    const auto ov = owner.core.db.overview(row->id);
+    wave.setOverview(ov, row->status == SampleStatus::ok);
+    wave.setEmptyText(row->status == SampleStatus::pending ? "Analysing..." : row->status == SampleStatus::error ? "Can't read this file" : "");
+    const double beats = row->type == 2 && row->bars > 0 ? row->bars * 4.0 : 0.0;
+    wave.setGrid(beats, 4);
+    std::vector<double> on;
+    if (const auto d = owner.core.db.detail(row->id); d && d->row.duration > 0.0)
+        for (double t : d->onsets)
+            on.push_back(t / d->row.duration);
+    wave.setOnsets(std::move(on));
+    setTitle("PREVIEW", row->name.upToLastOccurrenceOf(".", false, false), row->folder);
+    timerCallback();
+}
+
+void PreviewPanel::timerCallback()
+{
+    if (! shown)
+        return;
+    const bool isThis = owner.core.previewId() == shown->id;
+    const bool playing = isThis && owner.core.engine.isPlaying(0);
+    wave.setPlayhead(isThis ? owner.core.engine.position(0) : -1.0f, playing);
+    playKey->getProperties().set(look::icon, playing ? "stop" : "play");
+    playKey->setToggleState(playing, juce::dontSendNotification);
+    playKey->getProperties().set(look::litColour, static_cast<juce::int64>(theme::play.getARGB()));
+
+    const auto st = owner.core.session.state();
+    const auto t = owner.core.engine.target();
+    if (shown->type == 2 && shown->bpm > 0.0)
+    {
+        const bool stretched = t.syncTempo && std::abs(shown->bpm - st.bpm) > 0.01;
+        tempoLine.setText(bpmText(shown->bpm) + (stretched ? "  >  " + bpmText(st.bpm) : juce::String()), stretched ? theme::accent : theme::t1);
+        tempoLine.setSmall("BPM");
+    }
+    else
+    {
+        tempoLine.setText(shown->type == 1 ? "ONE-SHOT" : "-", theme::t2);
+        tempoLine.setSmall({});
+    }
+    SourceAudio probe;
+    probe.key = shown->key;
+    probe.camelot = shown->camelot;
+    probe.kind = shown->kind;
+    probe.rootMidi = shown->rootMidi;
+    probe.chord = shown->chord;
+    const int shift = t.followKey ? PlaybackEngine::keyShiftFor(probe, st.key) : 0;
+    juce::String k = shown->camelot.isNotEmpty() ? shown->camelot + " " + rk::keyShortName(shown->key)
+                     : shown->rootMidi >= 0.0  ? noteText(shown->rootMidi)
+                                               : juce::String("no key");
+    if (st.key >= 0 && shift != 0)
+        keyLine.setText(k + "  >  " + st.camelot + "  " + (shift > 0 ? "+" : "") + juce::String(shift), theme::accent);
+    else
+        keyLine.setText(k + (st.key >= 0 && (shown->key >= 0 || shown->rootMidi >= 0) ? "  fits" : ""), shown->key >= 0 ? theme::t1 : theme::t2);
+    transpose.setText((userTranspose > 0 ? "+" : "") + juce::String(userTranspose), userTranspose != 0 ? theme::accent : theme::t1);
+    transpose.setSmall("ST");
+    for (int i = 0; i < 4; ++i)
+        toLayer[static_cast<std::size_t>(i)]->setToggleState(owner.core.layer(i).id == shown->id && shown->id != 0, juce::dontSendNotification);
+    owner.results.repaintPlaying();
+}
+
+void PreviewPanel::paint(juce::Graphics& g)
+{
+    Module::paint(g);
+    auto c = content();
+    c.removeFromTop(c.getHeight() - theme::keyHeight - 13);
+    const auto capRow = c.removeFromTop(11);
+    const auto capAt = [&](juce::Component& comp, const juce::String& text) {
+        paintCaption(g, comp.getBounds().withY(capRow.getY()).withHeight(10), text);
+    };
+    capAt(tempoLine, "TEMPO");
+    capAt(keyLine, "KEY");
+    capAt(transpose, "TRANSPOSE");
+    capAt(level, "LEVEL");
+    capAt(*toLayer[0], "TO LAYER");
+}
+
+void PreviewPanel::resized()
+{
+    auto c = content();
+    auto controls = c.removeFromBottom(theme::keyHeight);
+    c.removeFromBottom(15);
+    drag.setBounds(c.removeFromRight(62));
+    c.removeFromRight(6);
+    wave.setBounds(c);
+    playKey->setBounds(controls.removeFromLeft(34));
+    controls.removeFromLeft(6);
+    tempoLine.setBounds(controls.removeFromLeft(140));
+    controls.removeFromLeft(6);
+    keyLine.setBounds(controls.removeFromLeft(160));
+    controls.removeFromLeft(6);
+    transpose.setBounds(controls.removeFromLeft(118));
+    controls.removeFromLeft(6);
+    reverse->setBounds(controls.removeFromLeft(62));
+    controls.removeFromLeft(4);
+    loop->setBounds(controls.removeFromLeft(64));
+    controls.removeFromLeft(10);
+    for (int i = 3; i >= 0; --i)
+    {
+        toLayer[static_cast<std::size_t>(i)]->setBounds(controls.removeFromRight(28));
+        controls.removeFromRight(3);
+    }
+    controls.removeFromRight(10);
+    level.setBounds(controls.withTrimmedLeft(4));
+}
+
+// ======================================================================================================================
+// Inspector
+// ======================================================================================================================
+InspectorPanel::InspectorPanel(BrowseView& o) : Module("INSPECTOR"), owner(o)
+{
+    tagEntry.setTextToShowWhenEmpty("Add a tag", theme::t3);
+    tagEntry.setFont(theme::body(12.0f));
+    tagEntry.onReturnKey = [this] {
+        if (detail && tagEntry.getText().trim().isNotEmpty())
+        {
+            owner.core.db.addTag(detail->row.id, tagEntry.getText().trim());
+            tagEntry.clear();
+            owner.detailChanged();
+        }
+    };
+    addAndMakeVisible(tagEntry);
+    favourite = makeKey(*this, keys, {}, "Favourite (F)", "heart");
+    favourite->onClick = [this] {
+        if (detail)
+        {
+            owner.core.db.setFavourite(detail->row.id, ! detail->row.favourite);
+            owner.detailChanged();
+        }
+    };
+    pinBpm = makeKey(*this, keys, "SET BPM", "Correct the tempo (half, double, or a value)");
+    pinBpm->getProperties().set(look::opensMenu, true);
+    pinBpm->onClick = [this] {
+        if (! detail)
+            return;
+        const double bpm = detail->row.bpm;
+        const double hint = detail->row.hintBpm;
+        juce::PopupMenu m;
+        m.addItem(1, "Half: " + bpmText(bpm / 2), bpm > 0);
+        m.addItem(2, "Double: " + bpmText(bpm * 2), bpm > 0);
+        m.addItem(3, "As the file name says: " + bpmText(hint), hint > 0 && std::abs(hint - bpm) > 0.05);
+        m.addItem(4, "Back to the analysis", detail->pinnedBpm > 0);
+        m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(pinBpm), [this, bpm, hint](int r) {
+            if (! detail || r == 0)
+                return;
+            const double v = r == 1 ? bpm / 2 : r == 2 ? bpm * 2 : r == 3 ? hint : 0.0;
+            owner.core.db.pinBpm(detail->row.id, v);
+            owner.detailChanged();
+        });
+    };
+    pinKey = makeKey(*this, keys, "SET KEY", "Correct the key");
+    pinKey->getProperties().set(look::opensMenu, true);
+    pinKey->onClick = [this] {
+        if (! detail)
+            return;
+        showKeyPicker(*pinKey, detail->pinnedKey, true, "Back to the analysis", [this](int k) {
+            if (! detail || k < -1)
+                return;
+            owner.core.db.pinKey(detail->row.id, k);
+            owner.detailChanged();
+        });
+    };
+    collection = makeKey(*this, keys, "COLLECT", "Add to a collection");
+    collection->getProperties().set(look::opensMenu, true);
+    collection->onClick = [this] {
+        if (! detail)
+            return;
+        juce::PopupMenu m;
+        const auto cols = plainCollections(owner.core.db);
+        for (std::size_t i = 0; i < cols.size(); ++i)
+        {
+            const bool in = std::find(detail->collections.begin(), detail->collections.end(), cols[i].id) != detail->collections.end();
+            m.addItem(static_cast<int>(i) + 1, cols[i].name, true, in);
+        }
+        if (cols.empty())
+            m.addItem(-1, "No collections yet: + COLLECTION in SOURCES", false);
+        m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(collection), [this, cols](int r) {
+            if (! detail || r <= 0)
+                return;
+            const auto id = cols[static_cast<std::size_t>(r - 1)].id;
+            const bool in = std::find(detail->collections.begin(), detail->collections.end(), id) != detail->collections.end();
+            if (in)
+                owner.core.db.removeFromCollection(id, detail->row.id);
+            else
+                owner.core.db.addToCollection(id, detail->row.id);
+            owner.detailChanged();
+        });
+    };
+    reveal = makeKey(*this, keys, "SHOW IN EXPLORER", "Open the folder that holds this file", "folder");
+    reveal->onClick = [this] {
+        if (detail)
+            detail->row.file.revealToUser();
+    };
+    showSample({});
+}
+
+void InspectorPanel::showSample(const std::optional<SampleRow>& row)
+{
+    detail = row ? owner.core.db.detail(row->id) : std::nullopt;
+    for (auto* k : keys)
+        k->setEnabled(detail.has_value());
+    tagEntry.setEnabled(detail.has_value());
+    tagChips.clear();
+    facts.clear();
+    if (detail)
+    {
+        const auto& r = detail->row;
+        const auto conf = [](double c) { return c > 0 ? juce::String(juce::roundToInt(c * 100)) + "%" : juce::String(); };
+        facts.push_back({ "FILE", r.name });
+        facts.push_back({ "FOLDER", r.folder.isEmpty() ? juce::String("(top)") : r.folder });
+        facts.push_back({ "FORMAT", detail->format + (detail->sampleRate > 0 ? ", " + juce::String(detail->sampleRate / 1000.0, 1) + " kHz" : juce::String())
+                                      + (detail->channels == 1 ? ", mono" : detail->channels == 2 ? ", stereo" : "") });
+        facts.push_back({ "LENGTH", juce::String(r.duration, 2) + " s, " + juce::File::descriptionOfSizeInBytes(detail->size) });
+        if (r.status == SampleStatus::error)
+            facts.push_back({ "ERROR", detail->error });
+        if (r.type == 2)
+        {
+            facts.push_back({ "TEMPO", bpmText(r.bpm) + " BPM" + (detail->pinnedBpm > 0 ? "  (set by you)" : "  " + detail->bpmSource + " " + conf(detail->bpmConfidence)) });
+            facts.push_back({ "BARS", juce::String(r.bars, r.bars == std::floor(r.bars) ? 0 : 1) });
+        }
+        if (r.key >= 0)
+            facts.push_back({ "KEY", r.camelot + "  " + r.keyName + (detail->pinnedKey >= 0 ? "  (set by you)" : "  " + detail->keySource + " " + conf(detail->keyConfidence)) });
+        if (r.rootMidi >= 0)
+            facts.push_back({ "ROOT", noteText(r.rootMidi) + (std::abs(detail->tuningCents) >= 5 ? "  " + nuvo::analysis::centsText(detail->tuningCents) : juce::String()) + "  " + conf(detail->rootConfidence) });
+        if (r.chord >= 0)
+            facts.push_back({ "CHORD", rk::chordName(r.chord) });
+        if (r.hintBpm > 0 && r.bpmDisagrees)
+            facts.push_back({ "NAME SAYS", bpmText(r.hintBpm) + " BPM" });
+        if (r.hintKey >= 0 && r.keyDisagrees)
+            facts.push_back({ "NAME SAYS", rk::camelotCode(r.hintKey) + "  " + rk::keyLongName(r.hintKey) });
+        if (r.energyRaw > 0)
+            facts.push_back({ "ENERGY", juce::String(owner.core.db.energyLevel(r.energyRaw)) + " / 10" });
+        if (! detail->collections.empty())
+        {
+            juce::StringArray names;
+            for (const auto& c : owner.core.db.collections())
+                if (std::find(detail->collections.begin(), detail->collections.end(), c.id) != detail->collections.end())
+                    names.add(c.name);
+            facts.push_back({ "IN", names.joinIntoString(", ") });
+        }
+        favourite->getProperties().set(look::icon, r.favourite ? "heartOn" : "heart");
+        favourite->setToggleState(r.favourite, juce::dontSendNotification);
+        favourite->getProperties().set(look::litColour, static_cast<juce::int64>(theme::slotB.getARGB()));
+        for (const auto& t : detail->userTags)
+        {
+            auto* chip = makeKey(*this, tagChips, t, "Your tag. Click to remove.", "x");
+            chip->getProperties().set(look::chip, true);
+            chip->onClick = [this, t] {
+                if (detail)
+                {
+                    owner.core.db.removeTag(detail->row.id, t);
+                    owner.detailChanged();
+                }
+            };
+        }
+        for (const auto& t : detail->autoTags)
+        {
+            auto* chip = makeKey(*this, tagChips, t, "Read from the file and folder names");
+            chip->getProperties().set(look::chip, true);
+            chip->getProperties().set(look::dim, true);
+            chip->onClick = [this, t] {
+                owner.filter.tags.addIfNotAlreadyThere(t);
+                owner.find.syncFromFilter();
+                owner.filterChanged();
+            };
+        }
+        setTitle("INSPECTOR", {}, r.status == SampleStatus::pending ? "analysing" : juce::String());
+    }
+    else
+        setTitle("INSPECTOR");
+    resized();
+    repaint();
+}
+
+void InspectorPanel::paint(juce::Graphics& g)
+{
+    Module::paint(g);
+    if (! detail)
+    {
+        g.setFont(theme::medium(11.5f));
+        g.setColour(theme::t3);
+        g.drawText("Nothing selected", content().withHeight(40), juce::Justification::centred, false);
+        return;
+    }
+    auto r = factsArea;
+    for (const auto& [k, v] : facts)
+    {
+        auto line = r.removeFromTop(19);
+        g.setFont(theme::caption(8.5f));
+        g.setColour(theme::t2);
+        g.drawText(k, line.removeFromLeft(80), juce::Justification::centredLeft, false);
+        g.setFont(theme::medium(11.0f));
+        g.setColour(k == "ERROR" ? theme::rec : k == "NAME SAYS" ? theme::cue : theme::t1);
+        g.drawText(v, line, juce::Justification::centredLeft, true);
+    }
+    paintCaption(g, starsArea.withY(starsArea.getY() - 12).withHeight(10), "RATING");
+    stars(g, starsArea.toFloat().withWidth(5 * 15.0f).withSizeKeepingCentre(5 * 15.0f, 14), detail->row.rating, theme::t1, theme::t3);
+    paintCaption(g, tagEntry.getBounds().withY(tagEntry.getY() - 12).withHeight(10), "TAGS");
+}
+
+void InspectorPanel::mouseUp(const juce::MouseEvent& e)
+{
+    if (detail && starsArea.contains(e.getPosition()))
+    {
+        const int star = juce::jlimit(0, 5, (e.x - starsArea.getX()) / 15 + 1);
+        owner.core.db.setRating(detail->row.id, star == detail->row.rating ? 0 : star);
+        owner.detailChanged();
+    }
+}
+
+void InspectorPanel::resized()
+{
+    auto r = content();
+    reveal->setBounds(r.removeFromBottom(theme::keyHeight));
+    r.removeFromBottom(6);
+    auto edits = r.removeFromBottom(theme::keyHeight);
+    const int w = (edits.getWidth() - 8) / 3;
+    pinBpm->setBounds(edits.removeFromLeft(w));
+    edits.removeFromLeft(4);
+    pinKey->setBounds(edits.removeFromLeft(w));
+    edits.removeFromLeft(4);
+    collection->setBounds(edits);
+    r.removeFromBottom(8);
+    factsArea = r.removeFromTop(static_cast<int>(facts.size()) * 19);
+    r.removeFromTop(18);
+    auto starLine = r.removeFromTop(theme::keyHeight);
+    favourite->setBounds(starLine.removeFromRight(30));
+    starsArea = starLine;
+    r.removeFromTop(18);
+    tagEntry.setBounds(r.removeFromTop(26));
+    r.removeFromTop(6);
+    int x = r.getX(), y = r.getY();
+    for (auto* chip : tagChips)
+    {
+        const int cw = juce::GlyphArrangement::getStringWidthInt(theme::semiBold(10.0f), chip->getButtonText()) + 20
+                       + (chip->getProperties()[look::icon].toString().isNotEmpty() ? 19 : 0);
+        if (x + cw > r.getRight())
+        {
+            x = r.getX();
+            y += 26;
+        }
+        chip->setBounds(x, y, juce::jmin(cw, r.getWidth()), 22);
+        chip->setVisible(y + 22 <= r.getBottom());
+        x += cw + 5;
+    }
+}
+
+// ======================================================================================================================
+// The view
+// ======================================================================================================================
+BrowseView::BrowseView(AppCore& c) : core(c)
+{
+    filter = Filter::fromVar(juce::JSON::parse(core.session.settings().lastFilter));
+    filter.limit = 500000;
+    for (auto* m : std::initializer_list<juce::Component*> { &sources, &find, &results, &preview, &inspector })
+        addAndMakeVisible(m);
+    find.syncFromFilter();
+    requery();
+    startTimerHz(4);
+}
+
+BrowseView::~BrowseView() { saveFilter(); }
+
+void BrowseView::saveFilter()
+{
+    auto f = filter;
+    f.source = filter.source == Filter::Source::similar ? Filter::Source::all : filter.source;
+    core.session.settings().lastFilter = juce::JSON::toString(f.toVar(), true);
+}
+
+bool BrowseView::fitsSession(const SampleRow& r) const
+{
+    const auto st = core.session.state();
+    if (st.key < 0)
+        return false;
+    SourceAudio probe;
+    probe.key = r.key;
+    probe.camelot = r.camelot;
+    probe.kind = r.kind;
+    probe.rootMidi = r.rootMidi;
+    probe.chord = r.chord;
+    return (r.key >= 0 || r.rootMidi >= 0) && PlaybackEngine::keyShiftFor(probe, st.key) == 0;
+}
+
+void BrowseView::requery()
+{
+    filter.sessionKey = core.session.state().key;
+    seenChanges = core.db.changeCount();
+    results.setIds(core.db.queryIds(filter));
+    juce::String where;
+    switch (filter.source)
+    {
+        case Filter::Source::all: where = "All samples"; break;
+        case Filter::Source::favourites: where = "Favourites"; break;
+        case Filter::Source::recent: where = "Recently played"; break;
+        case Filter::Source::dragged: where = "Dragged to DAW"; break;
+        case Filter::Source::duplicates: where = "Duplicates"; break;
+        case Filter::Source::similar:
+            where = "Similar to " + (core.db.row(filter.sourceId) ? core.db.row(filter.sourceId)->name : juce::String("?"));
+            break;
+        case Filter::Source::root:
+        case Filter::Source::folder:
+            if (const auto r = core.db.root(filter.sourceId))
+                where = r->name + (filter.folderPrefix.isNotEmpty() ? " / " + filter.folderPrefix : juce::String());
+            break;
+        case Filter::Source::collection:
+            for (const auto& c : core.db.collections())
+                if (c.id == filter.sourceId)
+                    where = c.name;
+            break;
+    }
+    results.setTitle("RESULTS", where, juce::String(results.count()));
+    sources.refresh();
+    find.refreshTags();
+}
+
+void BrowseView::filterChanged()
+{
+    requery();
+    saveFilter();
+}
+
+void BrowseView::selectSource(Filter::Source s, juce::int64 id, const juce::String& folder)
+{
+    filter.source = s;
+    filter.sourceId = id;
+    filter.folderPrefix = folder;
+    filterChanged();
+}
+
+void BrowseView::selectionChanged(const std::optional<SampleRow>& row, bool audition)
+{
+    selectedRow = row;
+    preview.showSample(row);
+    inspector.showSample(row);
+    if (audition && row && row->online && row->status != SampleStatus::error)
+        core.preview(*row);
+}
+
+void BrowseView::detailChanged()
+{
+    requery();
+    selectedRow = results.selectedRow();
+    inspector.showSample(selectedRow);
+}
+
+void BrowseView::timerCallback()
+{
+    const auto p = core.scanner.progress();
+    const int total = core.db.countAll();
+    const int pending = core.db.countPending();
+    juce::String left = juce::String(total) + " samples";
+    if (pending > 0)
+        left << juce::String(juce::CharPointer_UTF8("  \xc2\xb7""  analysing ")) << pending;
+    else if (p.scanning)
+        left << juce::String(juce::CharPointer_UTF8("  \xc2\xb7""  scanning ")) << p.currentFolder;
+    const auto st = core.session.state();
+    juce::String right = st.linked ? "linked to " + st.host : juce::String("no DAW linked");
+    if (st.underruns > 0)
+        right << juce::String(juce::CharPointer_UTF8("  \xc2\xb7""  ")) << juce::String(st.underruns) << " dropouts";
+    results.setStatus(left, right, pending > 0 && total > 0 ? 1.0f - static_cast<float>(pending) / static_cast<float>(total) : -1.0f);
+
+    const bool keyMoved = st.key != lastSessionKey;
+    lastSessionKey = st.key;
+    if (core.db.changeCount() != seenChanges || (keyMoved && filter.fitsSession))
+    {
+        requery();
+        if (selectedRow)
+            if (const auto fresh = core.db.row(selectedRow->id); fresh && fresh->status != selectedRow->status)
+            {
+                selectedRow = fresh;
+                preview.showSample(fresh);
+                inspector.showSample(fresh);
+            }
+    }
+    else if (keyMoved)
+        results.repaintPlaying();
+}
+
+void BrowseView::paint(juce::Graphics& g) { g.fillAll(theme::background); }
+
+void BrowseView::resized()
+{
+    auto r = getLocalBounds().reduced(6);
+    sources.setBounds(r.removeFromLeft(236));
+    r.removeFromLeft(6);
+    inspector.setBounds(r.removeFromRight(286));
+    r.removeFromRight(6);
+    find.setBounds(r.removeFromTop(120));
+    r.removeFromTop(6);
+    preview.setBounds(r.removeFromBottom(238));
+    r.removeFromBottom(6);
+    results.setBounds(r);
+}
+} // namespace nuvocrate

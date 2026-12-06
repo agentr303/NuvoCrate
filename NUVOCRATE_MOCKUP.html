@@ -1,0 +1,565 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NuvoCrate mock-up</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a NuvoDeck mock-up sheet, plain and exact: what each part is, numbered callouts under it.
+   IDEA: the shipped JUCE app and plugin, drawn at logical size and scaled to fit, like NuvoDeck's *_MOCKUP.html files.
+   PICTURE: the app window itself (Browse, then Edit) and the VST3 in three states.
+   COLOUR and TYPE: NuvoDeck Theme.h tokens (neutral greys, #1da8ff accent, slot cyan/pink/violet/tangerine for layers), Inter.
+   LAYOUT: title, lead, then app window full width, callouts, Edit view, plugin row, flow note. Dark only (the product is dark). */
+:root{
+  color-scheme:dark;
+  --hole:#0a0a0a; --bg:#121212; --panel:#262626; --raised:#333333; --body:#3a3a3a; --sel:#424242;
+  --t1:#e4e4e4; --t2:#9e9e9e; --t3:#686868; --accent:#1da8ff; --track:#0b0b0b;
+  --play:#3ddc84; --cue:#ffb300; --rec:#ff453a;
+  --A:#00c2ff; --B:#ff3d81; --C:#9b6bff; --D:#ff7a3d;
+  --panelR:12px; --groupR:6px; --trayR:9px; --keyR:6px; --wellR:6px;
+}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;background:#0d0d0d;color:var(--t1);font-family:Inter,system-ui,sans-serif;letter-spacing:.02em;overflow-x:clip}
+.page{max-width:1560px;margin:0 auto;padding:28px max(2vw,14px) 64px}
+h1{font-size:clamp(22px,3vw,30px);font-weight:600;margin:0 0 8px;line-height:1.1;text-wrap:balance}
+h2{font-size:16px;font-weight:600;margin:46px 0 6px}
+p.lead,p.note{color:var(--t2);font-size:14px;line-height:1.55;max-width:1050px;margin:4px 0}
+p.lead b,p.note b{color:var(--t1)}
+.sample{font-size:12px;color:var(--t3);margin-top:8px}
+.stage{overflow:hidden;padding:12px 0 4px}
+.scale{transform-origin:0 0;width:max-content}
+.callouts{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:8px 26px;margin:12px 0 0;padding:0;list-style:none}
+.callouts li{font-size:13px;color:var(--t2);line-height:1.5;padding-left:26px;position:relative}
+.callouts li b{color:var(--t1);font-weight:600}
+.callouts li .n,.mark{background:var(--accent);color:#001a2a;text-align:center;font-weight:700}
+.callouts li .n{position:absolute;left:0;top:1px;width:18px;height:18px;border-radius:9px;font-size:11px;line-height:18px}
+.mark{position:absolute;width:14px;height:14px;border-radius:7px;font-size:8.5px;line-height:14px;z-index:5;left:-5px;top:-5px}
+
+/* ---- app surface ---- */
+.app{width:1440px;height:820px;border-radius:12px;background:var(--bg);box-shadow:0 20px 60px rgba(0,0,0,.6),inset 0 0 0 1px #1c1c1c;display:flex;flex-direction:column;overflow:hidden;position:relative}
+.app.short{height:560px}
+.topbar{height:50px;flex:none;display:flex;align-items:center;gap:10px;padding:0 10px;background:linear-gradient(#262626,#1f1f1f);box-shadow:inset 0 -1px 0 #0b0b0b}
+.word{font:300 17px Inter;letter-spacing:.32em;color:var(--t2);margin:0 8px 0 4px}
+.word b{font-weight:600;color:var(--t1)}
+.grp{display:flex;flex-direction:column;gap:2px;position:relative}
+.grp>label{font:600 7px Inter;color:var(--t3);letter-spacing:.12em;height:8px}
+.grp>div{display:flex;gap:4px;align-items:center}
+.key{height:26px;min-width:26px;padding:0 9px;border-radius:var(--keyR);background:#2e2e2e;border:0;color:var(--t1);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.07),0 1px 0 rgba(0,0,0,.5);display:inline-flex;align-items:center;justify-content:center;gap:5px;
+  font:600 11px Inter;letter-spacing:.02em;white-space:nowrap;position:relative;flex:none;cursor:pointer}
+.key:focus-visible,.row:focus-visible,.tbl:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.key.dim{color:var(--t3)}
+.key.lit{box-shadow:inset 0 0 0 1px var(--lit,var(--accent));color:var(--litT,#cfeeff)}
+.tray{display:inline-flex;gap:3px;padding:2px;border-radius:var(--trayR);background:var(--track);flex:none}
+.tray .key{background:#2a2a2a;height:22px;box-shadow:inset 0 1px 0 rgba(255,255,255,.05)}
+.tray .key.lit{background:#2f2f2f;box-shadow:inset 0 0 0 1px var(--lit,var(--accent));color:var(--litT,#cfeeff)}
+.well{height:26px;border-radius:var(--wellR);background:var(--hole);box-shadow:inset 0 1px 2px rgba(0,0,0,.7);display:inline-flex;align-items:center;gap:6px;
+  justify-content:center;font:600 12px Inter;color:var(--t1);font-variant-numeric:tabular-nums;padding:0 8px;white-space:nowrap;overflow:hidden;flex:none}
+.well.big{font-size:15px;min-width:84px}
+.well.blue{color:var(--accent)}
+.well.l{justify-content:flex-start}
+.well small{font:600 9px Inter;color:var(--t3)}
+.dot{width:7px;height:7px;border-radius:4px;background:var(--t3);display:inline-block;flex:none}
+.dot.on{background:var(--play);box-shadow:0 0 6px rgba(61,220,132,.7)}
+.dot.amb{background:var(--cue)}
+.sp{flex:1}
+svg.ic{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+
+.body{flex:1;display:grid;grid-template-columns:236px minmax(0,1fr) 286px;gap:6px;padding:6px;min-height:0}
+.col{display:flex;flex-direction:column;gap:6px;min-height:0}
+.mod{position:relative;border-radius:var(--groupR);background:linear-gradient(#2c2c2c,#272727);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.07),0 1px 0 rgba(0,0,0,.55);padding:6px 8px 8px;display:flex;flex-direction:column;gap:5px;min-height:0}
+.mt{display:flex;align-items:baseline;gap:7px;height:13px;flex:none;white-space:nowrap;overflow:hidden}
+.mt b{font:600 9.5px Inter;color:var(--t1);letter-spacing:.08em}
+.mt span{font:400 9.5px Inter;color:var(--t3);overflow:hidden;text-overflow:ellipsis}
+.mt i{font-style:normal;margin-left:auto;font:600 9.5px Inter;color:var(--t2)}
+.line{display:flex;align-items:center;gap:5px;min-height:26px;flex-wrap:nowrap}
+.cap{white-space:nowrap;font:600 8.5px Inter;color:var(--t2);letter-spacing:.07em;flex:none}
+
+/* sources */
+.tree{display:flex;flex-direction:column;gap:1px;overflow:auto;flex:1}
+.ti{display:flex;align-items:center;gap:7px;height:24px;padding:0 8px;border-radius:5px;font:500 12px Inter;color:var(--t1);cursor:pointer;white-space:nowrap}
+.ti.sub{padding-left:24px;color:var(--t2);font-weight:500}
+.ti.sel{background:var(--sel)}
+.ti .c{margin-left:auto;font:500 10px Inter;color:var(--t3);font-variant-numeric:tabular-nums}
+.ti .sw{width:8px;height:8px;border-radius:2px;flex:none}
+.th{font:600 8px Inter;color:var(--t3);letter-spacing:.12em;padding:8px 8px 3px}
+
+/* find */
+.search{flex:1;height:28px;border-radius:var(--wellR);background:var(--hole);box-shadow:inset 0 1px 2px rgba(0,0,0,.7);display:flex;align-items:center;gap:7px;padding:0 9px;color:var(--t3);font:400 12px Inter}
+.search em{font-style:normal;color:var(--t1)}
+.chip{height:22px;border-radius:11px;background:#333;box-shadow:inset 0 1px 0 rgba(255,255,255,.06);display:inline-flex;align-items:center;padding:0 9px;font:600 10px Inter;color:var(--t2);white-space:nowrap;cursor:pointer;border:0}
+.chip.lit{box-shadow:inset 0 0 0 1px var(--accent);color:#cfeeff}
+
+/* results */
+.tbl{flex:1;display:flex;flex-direction:column;background:var(--hole);border-radius:var(--wellR);box-shadow:inset 0 1px 2px rgba(0,0,0,.7);overflow:hidden;min-height:0}
+.hd,.row{display:grid;grid-template-columns:24px 96px minmax(0,1.7fr) 64px 58px 92px 70px minmax(0,1fr) 30px 50px;align-items:center;gap:8px;padding:0 10px}
+.hd{height:24px;font:600 8.5px Inter;color:var(--t3);letter-spacing:.1em;flex:none;box-shadow:inset 0 -1px 0 #1c1c1c}
+.hd .r,.row .r{text-align:right}
+.rows{overflow:auto;flex:1}
+.row{height:27px;font:500 11.5px Inter;color:var(--t1);cursor:pointer;white-space:nowrap;border-radius:4px}
+.row:nth-child(even){background:#0e0e0e}
+.row:hover{background:#1a1a1a}
+.row.sel{background:var(--sel)}
+.row>*{overflow:hidden;text-overflow:ellipsis}
+.row .nm small{color:var(--t3);font-weight:400;margin-left:6px}
+.row .ty{color:var(--t2);font-size:10.5px}
+.row .num{font-variant-numeric:tabular-nums;text-align:right}
+.row .mute{color:var(--t3)}
+.row svg.mini{width:96px;height:18px;display:block}
+.pl{width:18px;height:18px;border-radius:9px;display:grid;place-items:center;color:var(--t3)}
+.row.playing .pl{color:var(--play)}
+.kc{display:inline-flex;align-items:center;gap:5px}
+.cam{font:700 9.5px Inter;padding:2px 5px;border-radius:4px;background:#232323;color:var(--t2)}
+.fit .cam{background:#0f3550;color:#9fdcff}
+.neq{color:var(--cue);font-weight:700;margin-left:4px;font-size:11px}
+.stars{color:var(--t2);letter-spacing:-.05em;font-size:10px}
+.tg{color:var(--t2);font-size:10.5px}
+.empty{padding:40px;text-align:center;color:var(--t3);font:500 12px Inter}
+.status{font:500 10px Inter;color:var(--t3);display:flex;gap:14px;padding:5px 10px;flex:none;box-shadow:inset 0 1px 0 #1c1c1c}
+.status b{color:var(--t2);font-weight:600}
+.bar{display:inline-block;width:70px;height:4px;border-radius:2px;background:#222;vertical-align:middle;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--accent)}
+
+/* preview */
+.prev{height:238px;flex:none}
+.wv{position:relative;flex:1;border-radius:var(--wellR);background:var(--hole);box-shadow:inset 0 1px 2px rgba(0,0,0,.7);overflow:hidden;min-height:0}
+.wv svg{position:absolute;inset:18px 0 0 0;width:100%;height:calc(100% - 18px)}
+.wv .ruler{position:absolute;left:0;right:0;top:0;height:18px;box-shadow:inset 0 -1px 0 #1b1b1b}
+.wv .ruler span{position:absolute;top:3px;font:600 9px Inter;color:var(--t3);transform:translateX(4px)}
+.ph{position:absolute;top:0;bottom:0;width:2px;background:var(--play);box-shadow:0 0 8px rgba(61,220,132,.6);left:0}
+.drag{width:62px;align-self:stretch;border-radius:var(--keyR);background:linear-gradient(#3a3a3a,#2e2e2e);box-shadow:inset 0 1px 0 rgba(255,255,255,.08),0 1px 0 rgba(0,0,0,.5);
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;font:700 9px Inter;color:var(--t1);letter-spacing:.08em;cursor:grab;flex:none}
+.drag svg{width:20px;height:20px}
+.arrow{color:var(--t3);font:600 11px Inter}
+
+/* inspector */
+.kv{display:grid;grid-template-columns:86px minmax(0,1fr);gap:5px 8px;font:500 11px Inter;align-items:center}
+.kv dt{font:600 8.5px Inter;color:var(--t2);letter-spacing:.07em}
+.kv dd{margin:0;color:var(--t1);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kv dd small{color:var(--t3);font-weight:400}
+.conf{display:inline-block;width:44px;height:4px;background:#222;border-radius:2px;vertical-align:middle;margin-left:6px;overflow:hidden}
+.conf i{display:block;height:100%;background:var(--t2)}
+.chips{display:flex;flex-wrap:wrap;gap:4px}
+.warn{border-radius:5px;background:#2b2412;box-shadow:inset 0 0 0 1px #5a4614;color:#ffd77a;font:500 10.5px Inter;line-height:1.45;padding:6px 8px}
+
+/* edit view */
+.lanes{display:flex;flex-direction:column;gap:6px;flex:1;min-height:0}
+.lane{display:grid;grid-template-columns:200px minmax(0,1fr) 230px;gap:6px;flex:1;min-height:0}
+.lh{border-radius:var(--groupR);background:linear-gradient(#2c2c2c,#272727);box-shadow:inset 0 1px 0 rgba(255,255,255,.07);padding:7px 8px;display:flex;flex-direction:column;gap:5px;position:relative;overflow:hidden}
+.lh .stripe{position:absolute;left:0;top:8px;bottom:8px;width:3px;border-radius:2px;background:var(--c)}
+.ln{font:700 13px Inter;color:var(--c);display:flex;align-items:center;gap:8px}
+.ln span{font:500 11px Inter;color:var(--t1);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lw{position:relative;border-radius:var(--wellR);background:var(--hole);box-shadow:inset 0 1px 2px rgba(0,0,0,.7);overflow:hidden}
+.lw svg{position:absolute;inset:0;width:100%;height:100%}
+.lc{display:flex;flex-direction:column;gap:5px;justify-content:center;padding:0 2px}
+.knobs{display:flex;gap:10px}
+.knob{display:flex;flex-direction:column;align-items:center;gap:1px}
+.knob svg{width:30px;height:30px}
+.knob .kn{font:500 8.5px Inter;color:var(--t2)}
+.knob .kv2{font:600 9px Inter;color:var(--t1);font-variant-numeric:tabular-nums}
+
+/* plugin */
+.plugs{display:flex;gap:26px;flex-wrap:wrap;align-items:flex-start}
+.plugwrap{display:flex;flex-direction:column;gap:8px}
+.plugwrap>p{margin:0;font:600 12px Inter;color:var(--t2)}
+.plug{width:580px;height:220px;border-radius:10px;background:linear-gradient(#2a2a2a,#202020);box-shadow:0 14px 40px rgba(0,0,0,.6),inset 0 1px 0 rgba(255,255,255,.06);padding:8px;display:flex;flex-direction:column;gap:6px;position:relative}
+.plug .hdr{display:flex;align-items:center;gap:8px;height:28px}
+.plug .word{font-size:13px;margin:0 2px}
+.plug .tray .key{padding:0 7px}
+.plug .grid{display:grid;grid-template-columns:1fr 1fr;gap:6px;flex:1;min-height:0}
+.ring{width:26px;height:26px;flex:none}
+.meter{display:flex;gap:2px;height:100%;align-items:flex-end}
+.meter i{width:6px;border-radius:2px;background:linear-gradient(to top,#a8a8a8,#e2e2e2)}
+.mtr{width:16px;height:52px;border-radius:4px;background:var(--hole);padding:2px;display:flex;align-items:flex-end;flex:none}
+.off{opacity:.45}
+.flow{margin-top:14px;border-radius:12px;background:#151515;padding:18px;overflow-x:auto}
+.flow svg{display:block;min-width:880px;width:100%;height:auto}
+@media (prefers-reduced-motion:reduce){.ph{transition:none}}
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>NuvoCrate: your own samples, in your DAW's tempo and key</h1>
+  <p class="lead">A local sample manager with Loopcloud's workflow but no store: a <b>Browse</b> view to find and audition, an <b>Edit</b> view that layers up to four samples, and <b>NuvoCrate Link</b>, a small VST3 that sends the DAW's tempo, position and session key to the app and brings its audio back into a DAW track. It is drawn in the NuvoDeck MOUSE look, at logical size and scaled to fit. Click rows, use ↑ ↓, and try <b>FITS SESSION</b>, the type tray and <b>BROWSE | EDIT</b>. Plan: <b>NUVOCRATE_PLAN.md</b>.</p>
+  <p class="sample">Sample names, folders and readings are made up. The DAW is simulated at 124 BPM in A minor.</p>
+
+  <h2>1 · The app: Browse</h2>
+  <div class="stage" id="st1"><div class="scale"><div class="app" id="app"></div></div></div>
+  <ol class="callouts">
+    <li><span class="n">1</span><b>DAW strip.</b> What Link reports: link state and host, tempo, bar.beat, and the session key with its source (LISTEN) and confidence. <b>SYNC</b> follows the DAW's tempo, <b>KEY</b> follows its key, and <b>QUANT</b> sets where a preview starts.</li>
+    <li><span class="n">2</span><b>Sources.</b> Watched folders (drive-relative, so they survive a new drive letter), collections in layer-style colours, smart collections (saved filters), favourites, recent, and what you dragged to the DAW. <b>+ FOLDER</b> adds a root.</li>
+    <li><span class="n">3</span><b>Find.</b> Searches names, paths and tags. Then come TYPE, a BPM range in wells, KEY with <b>FITS SESSION</b> (the same Camelot number, or ±1 on the same ring), BARS, and tag chips built from folder and file names.</li>
+    <li><span class="n">4</span><b>Results.</b> A mini waveform, type, BPM, key with its Camelot code (blue when it fits the session), bars or root note, tags, energy and rating. <b>≠</b> marks a filename that disagrees with the analysis. A bar at the foot shows analysis progress.</li>
+    <li><span class="n">5</span><b>Preview.</b> The beat grid and slice markers, then sample BPM → DAW BPM and key → session key with the shift in semitones, plus − / + transpose, LOOP | ONCE, REVERSE, a send to a layer, and <b>DRAG</b>, which renders the processed WAV and starts an OS drag into the DAW.</li>
+    <li><span class="n">6</span><b>Inspector.</b> File facts, each reading with its confidence and source (bass band, YIN root, filename), tags and collections. Readings are stored in the library. <b>The sample file is never written.</b></li>
+  </ol>
+
+  <h2>2 · The app: Edit (four layers)</h2>
+  <p class="note">Loopcloud's multi-track editor, made smaller. Each lane plays one sample in the session tempo and key, sliced at its hits (TransientDetector). Lanes use NuvoDeck's slot colours. Each can go to Link's MIX or its own AUX output. <b>DRAG ALL</b> renders the mix, and <b>DRAG STEMS</b> renders one WAV per lane.</p>
+  <div class="stage" id="st2"><div class="scale"><div class="app short" id="app2"></div></div></div>
+
+  <h2>3 · NuvoCrate Link (VST3), 580 × 220</h2>
+  <p class="note">Put it on any track. The first instance in a project is the <b>SESSION</b> instance: its transport drives previews, and in <b>LISTEN</b> it finds the key from its own input with Mode Match's streaming key analyser (so put it on the master or a music bus). Other instances are <b>OUTPUT ONLY</b> taps, for example one per layer. The DAW sends no key, which is why there are three key sources.</p>
+  <div class="stage" id="st3"><div class="scale"><div class="plugs" id="plugs"></div></div></div>
+  <ol class="callouts">
+    <li><span class="n">1</span><b>Link dot.</b> Green: linked as the session. Amber: linked, output only. Grey: app not running (audio passes through, and <b>OPEN APP</b> launches it).</li>
+    <li><span class="n">2</span><b>Readouts</b> in wells: host tempo, bar.beat, and the session key with Camelot and a confidence ring. <b>LOCK</b> holds the key.</li>
+    <li><span class="n">3</span><b>KEY SOURCE:</b> LISTEN (analyse this track's input), TRACK NAME (a Camelot label such as "8A Session" in the host track name), or MANUAL.</li>
+    <li><span class="n">4</span><b>ROLE and OUTPUT:</b> SESSION or OUTPUT ONLY, then what the main out plays (MIX or one layer). <b>AUX</b> sends each layer to its own stereo aux output.</li>
+    <li><span class="n">5</span><b>Now playing</b>, with a meter and an underrun flag in red. Latency is reported to the host, so delay compensation keeps previews on the grid.</li>
+  </ol>
+
+  <h2>4 · How the two talk</h2>
+  <div class="flow"><svg viewBox="0 0 1000 210" role="img" aria-label="Link sends transport and key to the app over a pipe; the app returns audio over shared memory">
+    <defs><marker id="ah" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8z" fill="#9e9e9e"/></marker></defs>
+    <rect x="10" y="20" width="300" height="170" rx="12" fill="#262626"/>
+    <text x="30" y="48" fill="#e4e4e4" font-family="Inter" font-weight="600" font-size="15">DAW · NuvoCrate Link</text>
+    <text x="30" y="80" fill="#9e9e9e" font-family="Inter" font-size="12.5">host tempo · ppq · play · time sig</text>
+    <text x="30" y="104" fill="#9e9e9e" font-family="Inter" font-size="12.5">session key (listen / name / manual)</text>
+    <text x="30" y="128" fill="#9e9e9e" font-family="Inter" font-size="12.5">audio out: mix + 4 aux, fixed latency</text>
+    <text x="30" y="160" fill="#686868" font-family="Inter" font-size="11.5">audio thread only reads the ring</text>
+    <rect x="690" y="20" width="300" height="170" rx="12" fill="#262626"/>
+    <text x="710" y="48" fill="#e4e4e4" font-family="Inter" font-weight="600" font-size="15">NuvoCrate app</text>
+    <text x="710" y="80" fill="#9e9e9e" font-family="Inter" font-size="12.5">library (SQLite) · analysis pool</text>
+    <text x="710" y="104" fill="#9e9e9e" font-family="Inter" font-size="12.5">Signalsmith Stretch · WarpMap</text>
+    <text x="710" y="128" fill="#9e9e9e" font-family="Inter" font-size="12.5">renders ahead at the host's rate</text>
+    <text x="710" y="160" fill="#686868" font-family="Inter" font-size="11.5">placed by host sample position</text>
+    <line x1="318" y1="78" x2="680" y2="78" stroke="#1da8ff" stroke-width="2" marker-end="url(#ah)"/>
+    <text x="500" y="68" text-anchor="middle" fill="#1da8ff" font-family="Inter" font-weight="600" font-size="12">control · named pipe · ~30 Hz + on change</text>
+    <line x1="682" y1="140" x2="320" y2="140" stroke="#3ddc84" stroke-width="2" marker-end="url(#ah)"/>
+    <text x="500" y="162" text-anchor="middle" fill="#3ddc84" font-family="Inter" font-weight="600" font-size="12">audio · shared-memory SPSC ring per instance</text>
+  </svg></div>
+</div>
+
+<script>
+{
+const S={bpm:124,tonic:9,minor:true,cam:'8A',num:8,letter:'A'};
+const NOTE=['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+const SCALE=[9,11,0,2,4,5,7];
+// t: loop | drum | one ; k: wave kind
+const D=[
+ {n:'Bass_Rolling_124_Am',f:'Bass/Rolling',t:'loop',k:'bass',bpm:124,tn:9,mi:1,bars:4,tags:['Bass','Rolling'],e:7,r:4,bc:.95,kc:.81,ks:'bass band 35–100 Hz',pc:.18},
+ {n:'DL_Shuffle_Full_124',f:'Drums/Loops',t:'drum',k:'drum',bpm:124,bars:4,tags:['Drums','Shuffle'],e:8,r:3,bc:.98,pc:.86},
+ {n:'Keys_Rhodes_Chords_Cmaj_98',f:'Keys/Rhodes',t:'loop',k:'pad',bpm:98,tn:0,mi:0,bars:8,tags:['Keys','Chords'],e:4,r:5,bc:.91,kc:.88,ks:'chroma 100–5000 Hz',pc:.21},
+ {n:'Pad_Glass_Evolving_D',f:'Pads',t:'loop',k:'pad',bpm:90,tn:2,mi:1,mode:'D Dorian',bars:16,tags:['Pad','Ambient'],e:3,r:4,bc:.72,kc:.77,ks:'mode stage (Mode Match)',pc:.04},
+ {n:'Vox_Chop_Hey_E',f:'Vocals/Chops',t:'one',k:'one',root:'E3',rpc:4,ct:-4,tags:['Vocal','Chop'],e:5,r:3,kc:.84,ks:'YIN root',pc:.33},
+ {n:'808_Long_F',f:'Drums/808',t:'one',k:'boom',root:'F1',rpc:5,ct:-12,tags:['808','Bass'],e:6,r:5,kc:.93,ks:'YIN root',pc:.41},
+ {n:'Stab_Detroit_Cm7',f:'Synth/Stabs',t:'one',k:'one',root:'C3',rpc:0,chord:'Cm7',cam:'5A',tags:['Stab','Chord'],e:6,r:4,kc:.79,ks:'chord quality',pc:.38},
+ {n:'Perc_Congas_126',f:'Drums/Percussion',t:'drum',k:'drum',bpm:126,bars:2,tags:['Percussion','Latin'],e:6,r:3,bc:.96,pc:.79},
+ {n:'Lead_Acid_303_128_Fm',f:'Synth/Acid',t:'loop',k:'bass',bpm:128,tn:5,mi:1,bars:2,tags:['Lead','Acid'],e:8,r:4,bc:.97,kc:.74,ks:'chroma 100–5000 Hz',pc:.47},
+ {n:'Kick_Tight_04',f:'Drums/Kicks',t:'one',k:'boom',root:'A1',rpc:9,ct:3,tags:['Kick'],e:7,r:5,kc:.88,ks:'YIN root',pc:.92},
+ {n:'Hats_16th_Open_124',f:'Drums/Loops',t:'drum',k:'hat',bpm:124,bars:1,tags:['Hats'],e:7,r:3,bc:.99,pc:.95},
+ {n:'Guitar_Muted_Riff_110_G',f:'Guitar',t:'loop',k:'bass',bpm:110,tn:7,mi:0,bars:4,tags:['Guitar','Riff'],e:5,r:3,bc:.93,kc:.83,ks:'chroma 100–5000 Hz',pc:.52},
+ {n:'FX_Riser_8bar_124',f:'FX/Risers',t:'loop',k:'rise',bpm:124,bars:8,tags:['FX','Riser'],e:5,r:2,bc:.64,pc:.02},
+ {n:'Bass_Reese_87_F#m',f:'Bass/DnB',t:'loop',k:'bass',bpm:174,fb:87,tn:6,mi:1,bars:8,tags:['Bass','Reese'],e:8,r:4,bc:.94,kc:.86,ks:'bass band 35–100 Hz',pc:.12},
+ {n:'Clap_Layer_02',f:'Drums/Claps',t:'one',k:'one',tags:['Clap'],e:6,r:3,pc:.97},
+ {n:'Chords_Pluck_122_Am',f:'Synth/Plucks',t:'loop',k:'drum',bpm:122,tn:9,mi:1,bars:4,tags:['Pluck','Chords'],e:6,r:4,bc:.96,kc:.9,ks:'chroma 100–5000 Hz',pc:.58}
+];
+const camOf=(tn,mi)=>((7*tn+(mi?5:8))%12||12)+(mi?'A':'B');
+D.forEach((d,i)=>{d.id=i;if(d.tn!=null&&!d.cam)d.cam=camOf(d.tn,d.mi);});
+const fits=d=>{
+  if(d.t==='drum'||(d.t==='loop'&&d.tn==null)) return 'none';
+  if(d.cam){const n=parseInt(d.cam),l=d.cam.slice(-1);
+    return (n===S.num||(l===S.letter&&(Math.abs(n-S.num)===1||Math.abs(n-S.num)===11)))?'yes':'no';}
+  if(d.rpc!=null) return SCALE.includes(d.rpc)?'yes':'no';
+  return 'none';
+};
+const shift=d=>{
+  if(fits(d)!=='no') return 0;
+  if(d.cam){const l=d.cam.slice(-1),n=parseInt(d.cam);
+    for(const s of [0,1,-1,2,-2,3,-3,4,-4,5,-5,6]){const m=((n-1+7*s)%12+12)%12+1;if(m===S.num||(l===S.letter&&Math.abs(m-S.num)===1))return s;}}
+  if(d.rpc!=null){for(const s of [1,-1,2,-2])if(SCALE.includes((d.rpc+s+12)%12))return s;}
+  return 0;
+};
+const keyLabel=d=>d.chord?d.chord:d.mode?d.mode:d.tn!=null?NOTE[d.tn]+(d.mi?' min':' maj'):d.root?NOTE[d.rpc]:'';
+const lenLabel=d=>d.bars?d.bars+(d.bars>1?' bars':' bar'):d.root?d.root+(d.ct?' '+(d.ct>0?'+':'')+d.ct+'ct':''):'';
+
+/* waveform */
+function rng(seed){let a=seed*2654435761>>>0;return()=>{a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+function amps(d,N){
+  const r=rng(d.id+7),a=new Array(N),beats=(d.bars||1)*4;
+  for(let i=0;i<N;i++){
+    const x=i/N,ph=(x*beats)%1,ph8=(x*beats*2)%1;let v;
+    switch(d.k){
+      case 'drum':v=Math.max(Math.exp(-ph*9)*(.85+.15*r()),Math.exp(-ph8*14)*.5*(r()>.3?1:.4))+.05*r();break;
+      case 'hat':v=Math.exp(-((x*beats*4)%1)*10)*(.35+.25*r())+.04*r();break;
+      case 'bass':v=(.45+.3*Math.exp(-ph8*5))*(.8+.2*r())*(ph8<.85?1:.35);break;
+      case 'pad':v=(.35+.35*Math.sin(x*Math.PI)*(.8+.2*Math.sin(x*23)))*(.9+.1*r());break;
+      case 'rise':v=(.08+.85*x*x)*(.75+.25*r());break;
+      case 'boom':v=x<.01?x*90:Math.exp(-x*3.2)*(.85+.1*r());break;
+      default:v=x<.02?x*45:Math.exp(-x*6)*(.8+.2*r());
+    }
+    a[i]=Math.min(1,v);
+  }
+  return a;
+}
+function wavePath(d,N,W,H){
+  const a=amps(d,N),m=H/2,dx=W/(N-1);let top='',bot='';
+  for(let i=0;i<N;i++){top+=(i?'L':'M')+(i*dx).toFixed(1)+' '+(m-a[i]*m*.92).toFixed(1);}
+  for(let i=N-1;i>=0;i--){bot+='L'+(i*dx).toFixed(1)+' '+(m+a[i]*m*.92).toFixed(1);}
+  return top+bot+'Z';
+}
+const mini=(d)=>`<svg class="mini" viewBox="0 0 96 18" preserveAspectRatio="none"><path d="${wavePath(d,48,96,18)}" fill="${fits(d)==='yes'?'#3a8fc4':'#6a6a6a'}"/></svg>`;
+const ic={
+ play:'<svg class="ic" viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z" fill="currentColor" stroke="none"/></svg>',
+ folder:'<svg class="ic" viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v10H3z"/></svg>',
+ star:'<svg class="ic" viewBox="0 0 24 24"><path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/></svg>',
+ clock:'<svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3 2"/></svg>',
+ search:'<svg class="ic" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>',
+ drag:'<svg class="ic" viewBox="0 0 24 24"><path d="M12 3v13M7 11l5 5 5-5M5 20h14"/></svg>',
+ list:'<svg class="ic" viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12M4 6h0M4 12h0M4 18h0"/></svg>',
+ filter:'<svg class="ic" viewBox="0 0 24 24"><path d="M4 5h16l-6 7v6l-4 2v-8z"/></svg>',
+ send:'<svg class="ic" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg>',
+ link:'<svg class="ic" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>',
+ open:'<svg class="ic" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v6H4V6h6"/></svg>'
+};
+
+/* state */
+const st={sel:0,fit:false,type:'all',view:'browse',playing:true,tr:0,loop:true,rev:false,layer:-1};
+const visible=()=>D.filter(d=>(st.type==='all'||(st.type==='loops'?d.t!=='one':d.t==='one'))&&(!st.fit||fits(d)!=='no'));
+
+function topbar(view){
+  return `<div class="topbar">
+   <div class="word"><b>nuvo</b>crate</div>
+   <div class="grp"><label>VIEW</label><div class="tray"><button class="key ${view==='browse'?'lit':''}" data-act="view" data-v="browse">BROWSE</button><button class="key ${view==='edit'?'lit':''}" data-act="view" data-v="edit">EDIT</button></div></div>
+   <div class="sp"></div>
+   <div class="grp"><span class="mark">1</span><label>DAW</label><div><span class="well l" style="width:186px"><span class="dot on"></span>Ableton Live 12 <small>SESSION</small></span></div></div>
+   <div class="grp"><label>TEMPO</label><div><span class="well big blue">124.00</span></div></div>
+   <div class="grp"><label>POSITION</label><div><span class="well big pos" style="min-width:92px">17.1.1</span></div></div>
+   <div class="grp"><label>SESSION KEY</label><div><span class="well big blue" style="min-width:150px">A min <span class="cam" style="background:#0f3550;color:#9fdcff">8A</span><small>LISTEN 92%</small></span></div></div>
+   <div class="grp"><label>FOLLOW</label><div class="tray"><button class="key lit">SYNC</button><button class="key lit">KEY</button></div></div>
+   <div class="grp"><label>QUANT</label><div class="tray"><button class="key dim">OFF</button><button class="key dim">BEAT</button><button class="key lit">BAR</button></div></div>
+   <button class="key" style="height:32px;align-self:flex-end;margin-bottom:5px" aria-label="Settings"><svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2"/></svg></button>
+  </div>`;
+}
+function sources(){
+  const fold=[['Drums',4812],['Bass',1260],['Synth',2934],['Keys',611],['Vocals',1488],['FX',902]];
+  const col=[['Techno set ideas',38,'var(--A)'],['Late-night keys',21,'var(--B)'],['Vocal hooks',57,'var(--C)']];
+  return `<div class="mod" style="flex:1"><span class="mark">2</span>
+   <div class="mt"><b>SOURCES</b><span>what the table lists</span></div>
+   <div class="tree">
+    <div class="ti sel">${ic.list}All samples<span class="c">14,207</span></div>
+    <div class="th">FOLDERS</div>
+    <div class="ti">${ic.folder}D:/Samples<span class="c">12,007</span></div>
+    ${fold.map(f=>`<div class="ti sub">${f[0]}<span class="c">${f[1].toLocaleString('en')}</span></div>`).join('')}
+    <div class="ti">${ic.folder}E:/Splice export<span class="c">2,200</span></div>
+    <div class="th">COLLECTIONS</div>
+    ${col.map(c=>`<div class="ti"><span class="sw" style="background:${c[2]}"></span>${c[0]}<span class="c">${c[1]}</span></div>`).join('')}
+    <div class="th">SMART</div>
+    <div class="ti">${ic.filter}Fits session<span class="c">auto</span></div>
+    <div class="ti">${ic.filter}Drum loops 120–128<span class="c">412</span></div>
+    <div class="th">MINE</div>
+    <div class="ti">${ic.star}Favourites<span class="c">186</span></div>
+    <div class="ti">${ic.clock}Recent<span class="c">50</span></div>
+    <div class="ti">${ic.send}Dragged to DAW<span class="c">73</span></div>
+   </div>
+   <div class="line"><button class="key" style="flex:1">+ FOLDER</button><button class="key" style="flex:1">+ COLLECTION</button></div>
+  </div>`;
+}
+function find(){
+  const tags=['Bass','Drums','Keys','Pad','Vocal','Stab','808','FX','Percussion','Acid'];
+  return `<div class="mod" style="flex:none"><span class="mark">3</span>
+   <div class="mt"><b>FIND</b><span>search, then narrow</span><i>${visible().length} of 14,207 shown</i></div>
+   <div class="line"><div class="search">${ic.search}<span>Search names, folders, tags…</span></div>
+     <div class="tray"><button class="key ${st.type==='all'?'lit':''}" data-act="type" data-v="all">ALL</button><button class="key ${st.type==='loops'?'lit':''}" data-act="type" data-v="loops">LOOPS</button><button class="key ${st.type==='one'?'lit':''}" data-act="type" data-v="one">ONE-SHOTS</button></div></div>
+   <div class="line">
+     <span class="cap">BPM</span><span class="well" style="width:52px">88</span><span class="arrow">–</span><span class="well" style="width:52px">176</span>
+     <span class="cap" style="margin-left:8px">KEY</span><button class="key">ANY ▾</button>
+     <button class="key ${st.fit?'lit':''}" data-act="fit" aria-pressed="${st.fit}">FITS SESSION · 8A</button>
+     <span class="cap" style="margin-left:8px">BARS</span><div class="tray"><button class="key dim">1</button><button class="key dim">2</button><button class="key dim">4</button><button class="key dim">8</button><button class="key dim">16</button></div>
+     <span class="cap" style="margin-left:8px">ENERGY</span><span class="well" style="width:34px">1</span><span class="arrow">–</span><span class="well" style="width:34px">10</span>
+     <div class="sp"></div><button class="key dim">RESET</button>
+   </div>
+   <div class="line" style="gap:4px">${tags.map(t=>`<button class="chip">${t}</button>`).join('')}</div>
+  </div>`;
+}
+function rows(){
+  const v=visible();
+  if(!v.length) return '<div class="empty">No samples match. Clear FITS SESSION or widen the BPM range.</div>';
+  return v.map(d=>{const f=fits(d);return `<div class="row ${d.id===st.sel?'sel':''} ${d.id===st.sel&&st.playing?'playing':''}" data-id="${d.id}">
+    <span class="pl">${ic.play}</span>${mini(d)}
+    <span class="nm">${d.n}<small>${d.f}</small></span>
+    <span class="ty">${d.t==='one'?'One-shot':d.t==='drum'?'Drum loop':'Loop'}</span>
+    <span class="num">${d.bpm?d.bpm.toFixed(1):'<span class="mute">–</span>'}${d.fb?'<span class="neq" title="Filename says '+d.fb+'">≠</span>':''}</span>
+    <span class="kc ${f==='yes'?'fit':''}">${d.cam?`<span class="cam">${d.cam}</span>`:''}${keyLabel(d)||'<span class="mute">–</span>'}</span>
+    <span class="${d.root?'':'mute'}">${lenLabel(d)||'–'}</span>
+    <span class="tg">${d.tags.join(' · ')}</span>
+    <span class="num">E${d.e}</span>
+    <span class="stars">${'★'.repeat(d.r)}<span style="color:#333">${'★'.repeat(5-d.r)}</span></span>
+  </div>`}).join('');
+}
+function results(){
+  return `<div class="tbl" tabindex="0" aria-label="Results, use arrow keys"><span class="mark" style="left:-5px;top:-5px">4</span>
+    <div class="hd"><span></span><span>WAVE</span><span>NAME</span><span>TYPE</span><span class="r">BPM</span><span>KEY</span><span>LENGTH / ROOT</span><span>TAGS</span><span class="r">E</span><span>RATING</span></div>
+    <div class="rows" id="rows">${rows()}</div>
+    <div class="status"><span>Analysing <b>D:/Samples/Vocals</b> <span class="bar"><i style="width:64%"></i></span> 952 / 1,488</span><span>Watched: <b>2 folders</b></span><span>Space play · ↑↓ audition · F favourite</span></div>
+  </div>`;
+}
+function preview(){
+  const d=D[st.sel],sh=shift(d)+st.tr,beats=(d.bars||1)*4;
+  const rate=d.bpm?(S.bpm/d.bpm-1)*100:0,f=fits(d);
+  const grid=[];for(let b=0;b<=beats;b++)grid.push(`<line x1="${(b/beats*1000).toFixed(1)}" x2="${(b/beats*1000).toFixed(1)}" y1="0" y2="120" stroke="${b%4?'#1f1f1f':'#333'}" vector-effect="non-scaling-stroke"/>`);
+  const r=rng(d.id+3),sl=[];if(d.t!=='one')for(let b=0;b<beats;b++)if(r()>.35)sl.push(`<line x1="${((b+.5*(r()>.6))/beats*1000).toFixed(1)}" x2="${((b+.5*(r()>.6))/beats*1000).toFixed(1)}" y1="0" y2="10" stroke="#e2d23a" vector-effect="non-scaling-stroke"/>`);
+  const ruler=d.bars?Array.from({length:d.bars},(_,i)=>`<span style="left:${i/d.bars*100}%">${i+1}</span>`).join(''):'<span style="left:0">one-shot</span>';
+  const kFrom=keyLabel(d)||'no key';
+  const kTo=f==='none'?'not pitched':(sh===0?'A min · 0 st':'A min · '+(sh>0?'+':'')+sh+' st');
+  return `<div class="mod prev"><span class="mark">5</span>
+   <div class="mt"><b>PREVIEW</b><span>${d.n} · into the DAW through Link</span><i>${st.playing?'<span style="color:var(--play)">● PLAYING ON BAR</span>':'STOPPED'}</i></div>
+   <div style="display:flex;gap:6px;flex:1;min-height:0">
+    <div class="wv"><div class="ruler">${ruler}</div>
+      <svg viewBox="0 0 1000 120" preserveAspectRatio="none" style="${st.rev?'transform:scaleX(-1)':''}">${d.bars?grid.join(''):''}<path d="${wavePath(d,240,1000,120)}" fill="${f==='yes'?'#2f86bd':'#8a8a8a'}" opacity=".9"/>${sl.join('')}</svg>
+      <div class="ph" id="ph"></div></div>
+    <div class="drag" draggable="true" title="Drag the processed WAV into the DAW">${ic.drag}DRAG</div>
+   </div>
+   <div class="line">
+     <span class="cap">TEMPO</span><span class="well">${d.bpm?d.bpm.toFixed(1):'–'}</span><span class="arrow">→</span><span class="well blue">124.0</span><span class="cap" style="color:var(--t3)">${d.bpm?(rate>=0?'+':'')+rate.toFixed(1)+'%':'one-shot'}</span>
+     <span class="cap" style="margin-left:10px">KEY</span><span class="well">${kFrom}</span><span class="arrow">→</span><span class="well blue">${kTo}</span>
+     <div class="tray"><button class="key" data-act="tr" data-v="-1" aria-label="Transpose down">−</button><button class="key" data-act="tr" data-v="1" aria-label="Transpose up">+</button></div>
+     <div class="tray"><button class="key ${st.loop?'lit':''}" data-act="loop" data-v="1">LOOP</button><button class="key ${!st.loop?'lit':''}" data-act="loop" data-v="0">ONCE</button></div>
+     <button class="key ${st.rev?'lit':''}" data-act="rev">REVERSE</button>
+     <div class="sp"></div>
+     <span class="cap">TO LAYER</span><div class="tray">${['A','B','C','D'].map((l,i)=>`<button class="key ${st.layer===i?'lit':''}" style="--lit:var(--${l});--litT:var(--${l})" data-act="layer" data-v="${i}">${l}</button>`).join('')}</div>
+     <button class="key ${st.playing?'lit':''}" style="--lit:var(--play);--litT:var(--play);width:52px" data-act="play">${st.playing?'STOP':'PLAY'}</button>
+   </div>
+  </div>`;
+}
+function inspector(){
+  const d=D[st.sel],f=fits(d);
+  const c=v=>v?`<span class="conf"><i style="width:${Math.round(v*100)}%"></i></span>`:'';
+  return `<div class="mod" style="flex:1"><span class="mark">6</span>
+   <div class="mt"><b>INSPECTOR</b><span>${d.n}</span></div>
+   <dl class="kv">
+    <dt>FILE</dt><dd>D:/Samples/${d.f}/${d.n}.wav</dd>
+    <dt>FORMAT</dt><dd>WAV · 24-bit · 44.1 kHz · ${d.k==='boom'||d.k==='one'?'mono':'stereo'}</dd>
+    <dt>LENGTH</dt><dd>${d.bpm?(d.bars*4*60/d.bpm).toFixed(3)+' s':(d.k==='boom'?'1.840 s':'0.412 s')}</dd>
+   </dl>
+   <div class="mt" style="margin-top:6px"><b>ANALYSIS</b><span>nuvo-analysis v1</span></div>
+   <dl class="kv">
+    <dt>TYPE</dt><dd>${d.t==='one'?'One-shot':d.t==='drum'?'Drum loop':'Tonal loop'} <small>· percussive ${d.pc.toFixed(2)}</small></dd>
+    <dt>TEMPO</dt><dd>${d.bpm?d.bpm.toFixed(2)+' BPM · '+d.bars+' bars'+c(d.bc):'<small>none (one-shot)</small>'}</dd>
+    <dt>${d.root?'ROOT':'KEY'}</dt><dd>${d.root?d.root+(d.ct?' '+(d.ct>0?'+':'')+d.ct+' ct':'')+(d.chord?' · '+d.chord:''):(d.tn!=null?keyLabel(d)+' · '+d.cam:'<small>no key (drums, noise)</small>')}${c(d.kc)}</dd>
+    ${d.ks?`<dt>FROM</dt><dd><small>${d.ks}</small></dd>`:''}
+    <dt>SESSION</dt><dd>${f==='yes'?'<span style="color:var(--accent)">Fits A min (8A)</span>':f==='no'?'Shift '+(shift(d)>0?'+':'')+shift(d)+' st to fit':'<small>key-free, always fits</small>'}</dd>
+    <dt>ENERGY</dt><dd>E${d.e} <small>of 10, vs. your library</small></dd>
+   </dl>
+   ${d.fb?`<div class="warn"><b>Filename says ${d.fb} BPM.</b> The analysis reads ${d.bpm} (8 bars at 174 = 4 bars at 87). <u>Use ${d.fb}</u> · <u>Keep ${d.bpm}</u></div>`:''}
+   <div class="mt" style="margin-top:6px"><b>TAGS</b><span>auto from folders and names, plus yours</span></div>
+   <div class="chips">${d.tags.map(t=>`<span class="chip">${t}</span>`).join('')}<span class="chip lit">+ TAG</span></div>
+   <div class="mt" style="margin-top:6px"><b>COLLECTIONS</b></div>
+   <div class="chips"><span class="chip"><span class="dot" style="background:var(--A);margin-right:5px"></span>Techno set ideas</span><span class="chip">+ ADD</span></div>
+   <div class="sp"></div>
+   <div class="line"><button class="key" style="flex:1">${ic.star}FAVOURITE</button><button class="key" style="flex:1">${ic.open}SHOW IN EXPLORER</button></div>
+  </div>`;
+}
+function knob(v,label,val,col){
+  const a0=-135,a=a0+270*v,rad=x=>(x-90)*Math.PI/180,p=(ang,r)=>[15+r*Math.cos(rad(ang)),15+r*Math.sin(rad(ang))];
+  const arc=(s,e)=>{const[x1,y1]=p(s,12),[x2,y2]=p(e,12);return `M${x1.toFixed(2)} ${y1.toFixed(2)}A12 12 0 ${e-s>180?1:0} 1 ${x2.toFixed(2)} ${y2.toFixed(2)}`};
+  const[px,py]=p(a,7);
+  return `<div class="knob"><svg viewBox="0 0 30 30"><path d="${arc(a0,135)}" stroke="#262626" stroke-width="2.4" fill="none" stroke-linecap="round"/><path d="${arc(a0,Math.max(a0+1,a))}" stroke="${col}" stroke-width="2.4" fill="none" stroke-linecap="round"/><circle cx="15" cy="15" r="8.5" fill="#3a3a3a"/><line x1="15" y1="15" x2="${px.toFixed(2)}" y2="${py.toFixed(2)}" stroke="#d0d0d0" stroke-width="1.6" stroke-linecap="round"/></svg><span class="kv2">${val}</span><span class="kn">${label}</span></div>`;
+}
+function edit(){
+  const L=[[0,'A',[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15],'MIX'],[1,'B',[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15],'AUX A'],[15,'C',[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15],'MIX'],[6,'D',[0,4,8,12],'AUX D']];
+  return `<div class="body" style="grid-template-columns:minmax(0,1fr)"><div class="col">
+   <div class="mod" style="flex:none;flex-direction:row;align-items:center;gap:10px">
+    <div class="mt" style="height:auto"><b>LAYERS</b><span>4 bars · 124 BPM · A min, following the DAW</span></div>
+    <div class="sp"></div>
+    <span class="cap">LENGTH</span><div class="tray"><button class="key dim">1</button><button class="key dim">2</button><button class="key lit">4</button><button class="key dim">8</button></div>
+    <button class="key">SLICE AT HITS</button><button class="key">CLEAR</button>
+    <button class="key lit" style="--lit:var(--play);--litT:var(--play)">STOP</button>
+    <button class="key" style="height:32px">${ic.drag}DRAG ALL</button><button class="key" style="height:32px">${ic.drag}DRAG STEMS</button>
+   </div>
+   <div class="lanes">${L.map(([id,l,on,out])=>{const d=D[id],f=fits(d),sh=shift(d);
+     const sl=Array.from({length:16},(_,i)=>`<rect x="${i*62.5+1}" y="2" width="60.5" height="96" rx="3" fill="${on.includes(i)?'none':'rgba(10,10,10,.72)'}" stroke="${on.includes(i)?'none':'#222'}"/>`).join('');
+     const dd=Object.assign({},d,{bars:4});
+     return `<div class="lane" style="--c:var(--${l})">
+       <div class="lh"><span class="stripe"></span><div class="ln">${l}<span>${d.n}</span></div>
+        <div class="line" style="min-height:22px"><span class="well" style="height:22px;font-size:10.5px">${d.bpm?d.bpm+' → 124':'one-shot'}</span><span class="well" style="height:22px;font-size:10.5px">${f==='none'?'no key':(sh?(sh>0?'+':'')+sh+' st':'0 st')}</span></div>
+        <div class="tray"><button class="key dim">M</button><button class="key dim">S</button><button class="key dim">REV</button><button class="key lit" style="--lit:var(--${l});--litT:var(--${l})">${out}</button></div></div>
+       <div class="lw"><svg viewBox="0 0 1000 100" preserveAspectRatio="none">${[0,1,2,3,4].map(b=>`<line x1="${b*250}" x2="${b*250}" y1="0" y2="100" stroke="#333" vector-effect="non-scaling-stroke"/>`).join('')}<path d="${wavePath(dd,200,1000,100)}" fill="var(--c)" opacity=".75"/>${sl}</svg><div class="ph lph"></div></div>
+       <div class="lh lc">${'<div class="knobs">'+knob(.72,'GAIN','−2.0 dB','var(--'+l+')')+knob(.5,'PAN','C','var(--'+l+')')+knob(.5+sh/24,'PITCH',(sh>0?'+':'')+sh+' st','var(--'+l+')')+knob(.15,'FADE','12 ms','var(--'+l+')')+'</div>'}</div>
+     </div>`}).join('')}</div>
+  </div></div>`;
+}
+function renderApp(){
+  const el=document.getElementById('app');
+  el.innerHTML=topbar(st.view)+(st.view==='browse'?`<div class="body"><div class="col">${sources()}</div><div class="col">${find()}${results()}${preview()}</div><div class="col">${inspector()}</div></div>`:edit());
+}
+function renderApp2(){document.getElementById('app2').innerHTML=topbar('edit')+edit();}
+function plug(kind){
+  const linked=kind!=='off',sess=kind==='session';
+  const ring=(v)=>{const r=10,c=2*Math.PI*r;return `<svg class="ring" viewBox="0 0 26 26"><circle cx="13" cy="13" r="${r}" stroke="#222" stroke-width="3" fill="none"/><circle cx="13" cy="13" r="${r}" stroke="var(--accent)" stroke-width="3" fill="none" stroke-dasharray="${(c*v).toFixed(1)} ${c.toFixed(1)}" transform="rotate(-90 13 13)" stroke-linecap="round"/><text x="13" y="16" text-anchor="middle" font-family="Inter" font-size="7.5" font-weight="700" fill="#cfeeff">${Math.round(v*100)}</text></svg>`};
+  return `<div class="plugwrap"><p>${sess?'Linked · session (master bus, LISTEN)':linked?'Linked · output only (layer B track)':'App not running'}</p>
+  <div class="plug">
+   <div class="hdr"><div class="word"><b>nuvo</b>crate link</div>
+     <span class="well l" style="height:24px;font-size:11px;position:relative">${sess?'<span class="mark">1</span>':''}<span class="dot ${sess?'on':linked?'amb':''}"></span>${sess?'Linked · session':linked?'Linked · output only':'NuvoCrate is not running'}</span>
+     <div class="sp"></div><button class="key ${linked?'':'lit'}">${ic.open}OPEN APP</button></div>
+   <div class="grid ${linked?'':'off'}">
+    <div class="mod" style="padding:6px 8px">${sess?'<span class="mark">2</span>':''}
+      <div class="line"><span class="cap" style="width:40px">TEMPO</span><span class="well big blue">${linked?'124.00':'–'}</span><span class="well ${linked?'pos2':''}" style="min-width:64px">${linked?'17.1.1':'–'}</span></div>
+      <div class="line"><span class="cap" style="width:40px">KEY</span><span class="well big blue" style="min-width:100px">${linked?'A min <span class="cam" style="background:#0f3550;color:#9fdcff">8A</span>':'–'}</span>${sess?ring(.92):''}<button class="key ${kind==='session'?'':'dim'}">LOCK</button></div>
+      <div class="line" style="position:relative">${sess?'<span class="mark">3</span>':''}<span class="cap" style="width:40px">SOURCE</span><div class="tray"><button class="key ${sess?'lit':'dim'}">LISTEN</button><button class="key dim">TRACK NAME</button><button class="key ${sess?'dim':'dim'}">MANUAL</button></div></div>
+    </div>
+    <div class="mod" style="padding:6px 8px">${sess?'<span class="mark">4</span>':''}
+      <div class="line"><span class="cap" style="width:40px">ROLE</span><div class="tray"><button class="key ${sess?'lit':'dim'}">SESSION</button><button class="key ${!sess&&linked?'lit':'dim'}">OUTPUT ONLY</button></div></div>
+      <div class="line"><span class="cap" style="width:40px">OUTPUT</span><div class="tray"><button class="key ${sess?'lit':'dim'}">MIX</button>${['A','B','C','D'].map(l=>`<button class="key ${kind==='out'&&l==='B'?'lit':'dim'}" style="--lit:var(--${l});--litT:var(--${l})">${l}</button>`).join('')}</div><button class="key dim">AUX</button></div>
+      <div class="line" style="position:relative">${sess?'<span class="mark">5</span>':''}<div class="mtr"><div class="meter"><i style="height:${linked?70:0}%"></i><i style="height:${linked?62:0}%"></i></div></div>
+        <div style="display:flex;flex-direction:column;gap:2px;flex:1;overflow:hidden"><span style="font:600 10.5px Inter;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${linked?(sess?'Bass_Rolling_124_Am':'B · DL_Shuffle_Full_124'):'Passing audio through'}</span><span style="font:500 9px Inter;color:var(--t3)">${linked?'latency 1024 smp · no underruns':'Open the app to preview'}</span></div>
+        <button class="key ${linked?'lit':'dim'}" style="--lit:#555;--litT:var(--t1)">INPUT</button></div>
+    </div>
+   </div>
+  </div></div>`;
+}
+document.getElementById('plugs').innerHTML=plug('session')+plug('out')+plug('off');
+renderApp();renderApp2();
+
+/* events */
+const app=document.getElementById('app');
+app.addEventListener('click',e=>{
+  const row=e.target.closest('.row');
+  if(row){st.sel=+row.dataset.id;st.tr=0;st.playing=true;t0=performance.now();renderApp();return;}
+  const b=e.target.closest('[data-act]');if(!b)return;
+  const a=b.dataset.act,v=b.dataset.v;
+  if(a==='view')st.view=v;
+  else if(a==='type')st.type=v;
+  else if(a==='fit')st.fit=!st.fit;
+  else if(a==='tr')st.tr=Math.max(-12,Math.min(12,st.tr+ +v));
+  else if(a==='loop')st.loop=v==='1';
+  else if(a==='rev')st.rev=!st.rev;
+  else if(a==='layer')st.layer=st.layer===+v?-1:+v;
+  else if(a==='play'){st.playing=!st.playing;t0=performance.now();}
+  const vis=visible();if(vis.length&&!vis.some(d=>d.id===st.sel))st.sel=vis[0].id;
+  renderApp();fit();
+});
+document.getElementById('app2').addEventListener('click',e=>{const b=e.target.closest('[data-act="view"]');if(b&&b.dataset.v==='browse'){st.view='browse';renderApp();document.getElementById('st1').scrollIntoView({behavior:'smooth'});}});
+app.addEventListener('keydown',e=>{
+  if(!e.target.closest('.tbl'))return;
+  const vis=visible(),i=vis.findIndex(d=>d.id===st.sel);
+  if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();const n=vis[Math.max(0,Math.min(vis.length-1,i+(e.key==='ArrowDown'?1:-1)))];if(n){st.sel=n.id;st.tr=0;st.playing=true;t0=performance.now();renderApp();app.querySelector('.tbl').focus();app.querySelector('.row.sel')?.scrollIntoView({block:'nearest'});}}
+  if(e.key===' '){e.preventDefault();st.playing=!st.playing;renderApp();app.querySelector('.tbl').focus();}
+});
+
+/* scale to fit */
+function fit(){for(const id of ['st1','st2','st3']){const s=document.getElementById(id),c=s.firstElementChild,inner=c.firstElementChild;
+  const w=inner.offsetWidth,h=inner.offsetHeight,k=Math.min(1.15,s.clientWidth/w);c.style.transform=`scale(${k})`;s.style.height=(h*k+16)+'px';}}
+const ro=new ResizeObserver(fit);ro.observe(document.querySelector('.page'));fit();
+
+/* the simulated DAW: 124 BPM; previews start on the bar */
+const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
+let t0=performance.now();const tStart=performance.now();
+function tick(now){
+  const beat=(now-tStart)/1000*S.bpm/60,bar=Math.floor(beat/4)+17,b=Math.floor(beat%4)+1,s=Math.floor((beat%1)*4)+1;
+  const pos=bar+'.'+b+'.'+s;
+  document.querySelectorAll('.pos,.pos2').forEach(e=>e.textContent=pos);
+  const d=D[st.sel],ph=document.getElementById('ph');
+  if(ph){const len=d.bars?d.bars*4:2;let x=st.playing?((now-t0)/1000*S.bpm/60)/len:0;x=st.loop?x%1:Math.min(1,x);ph.style.left=(x*100)+'%';ph.style.opacity=st.playing?1:0;}
+  document.querySelectorAll('.lph').forEach(p=>{p.style.left=((beat%16)/16*100)+'%';});
+  if(!reduce)requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+}
+</script>
+</body>
+</html>

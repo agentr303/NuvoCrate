@@ -1,0 +1,16 @@
+# Build output
+/build/
+/build-*/
+/out/
+CMakeUserPresets.json
+
+# IDE and OS
+.vs/
+.vscode/
+.idea/
+*.user
+.DS_Store
+Thumbs.db
+
+# Local Claude Code settings
+.claude/settings.local.json
