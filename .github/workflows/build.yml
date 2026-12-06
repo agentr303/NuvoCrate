@@ -1,5 +1,5 @@
 # Builds the app, NuvoCrate Link (VST3) and the tests on Windows, runs the tests, and validates the plugin with
-# pluginval at strictness 10 (as Mode Match's CI does). macOS comes with the macOS port (NUVOCRATE_PLAN.md section 7).
+# pluginval at strictness 10 (as Mode Match's CI does). The macOS build is macos.yml.
 name: Build and validate
 
 on:

@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.24)
 # macOS: 11 (Big Sur) or later, the first with Apple silicon. Pass -DCMAKE_OSX_ARCHITECTURES=arm64 for Apple silicon.
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS")
 
-project(NuvoCrate VERSION 0.1.1 LANGUAGES C CXX)
+project(NuvoCrate VERSION 0.1.2 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

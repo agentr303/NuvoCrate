@@ -571,9 +571,18 @@ TEST("library: 100,000 samples filter in under 50 ms a keystroke")
             return std::make_pair(ids.size(), screen.size());
         };
         keystroke(); // warm (caches)
-        const auto start = juce::Time::getMillisecondCounterHiRes();
-        const auto [count, shown] = keystroke();
-        const double ms = juce::Time::getMillisecondCounterHiRes() - start;
+        // The median of five, so one stall of a shared machine (CI) isn't read as the query's cost.
+        std::vector<double> times;
+        std::pair<std::size_t, std::size_t> result;
+        for (int k = 0; k < 5; ++k)
+        {
+            const auto start = juce::Time::getMillisecondCounterHiRes();
+            result = keystroke();
+            times.push_back(juce::Time::getMillisecondCounterHiRes() - start);
+        }
+        std::sort(times.begin(), times.end());
+        const double ms = times[2];
+        const auto [count, shown] = result;
         std::cout << "  " << what << ": " << count << " matches, " << shown << " rows loaded, " << juce::String(ms, 1) << " ms\n";
         CHECK_MSG(ms < 50.0, juce::String(what) + " took " + juce::String(ms, 1) + " ms");
         CHECK(shown == std::min<std::size_t>(64, count));
