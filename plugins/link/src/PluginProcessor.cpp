@@ -389,7 +389,7 @@ bool LinkProcessor::openApp()
 {
     const auto path = link::appLocationFile().loadFileAsString().trim();
     const juce::File app(path);
-    return path.isNotEmpty() && app.existsAsFile() && app.startAsProcess();
+    return path.isNotEmpty() && app.exists() && app.startAsProcess(); // a file on Windows, an .app bundle on macOS
 }
 
 void LinkProcessor::getStateInformation(juce::MemoryBlock& dest)

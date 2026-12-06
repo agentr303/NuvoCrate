@@ -102,10 +102,26 @@ inline juce::var makeMessage(const juce::String& type)
     return juce::var(o);
 }
 
-// Where the app leaves its own path so a plugin can launch it ("OPEN APP"), and where its settings live.
+// Where the app leaves its own path so a plugin can launch it ("OPEN APP"), and where its settings live: NuvoCrate in
+// %APPDATA% on Windows, ~/Library/Application Support/NuvoCrate on macOS.
 inline juce::File appDataFolder()
 {
-    return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("NuvoCrate");
+    const auto base = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory);
+   #if JUCE_MAC
+    return base.getChildFile("Application Support").getChildFile("NuvoCrate");
+   #else
+    return base.getChildFile("NuvoCrate");
+   #endif
+}
+
+// What the system's file manager is called, for "Show in ...".
+inline juce::String fileManagerName()
+{
+   #if JUCE_MAC
+    return "Finder";
+   #else
+    return "Explorer";
+   #endif
 }
 inline juce::File appLocationFile() { return appDataFolder().getChildFile("app-location.txt"); }
 } // namespace nuvocrate::link

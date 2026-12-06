@@ -131,9 +131,14 @@ public:
        #if JUCE_WINDOWS
         timeBeginPeriod(1); // Link's render thread wakes every millisecond
        #endif
-        // OPEN APP in the plugin starts the app from here.
+        // OPEN APP in the plugin starts the app from here (on macOS, the .app bundle).
         link::appLocationFile().getParentDirectory().createDirectory();
-        link::appLocationFile().replaceWithText(juce::File::getSpecialLocation(juce::File::currentExecutableFile).getFullPathName());
+       #if JUCE_MAC
+        const auto self = juce::File::getSpecialLocation(juce::File::currentApplicationFile);
+       #else
+        const auto self = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
+       #endif
+        link::appLocationFile().replaceWithText(self.getFullPathName());
 
         AppCore::Options o;
         o.dataFolder = dataFolder();

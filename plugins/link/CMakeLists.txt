@@ -1,4 +1,9 @@
-# NuvoCrate Link (NUVOCRATE_PLAN.md section 6): the VST3 that links a DAW to NuvoCrate.
+# NuvoCrate Link (NUVOCRATE_PLAN.md section 6): the plugin that links a DAW to NuvoCrate. VST3, and on macOS also an
+# Audio Unit (Logic Pro hosts only AUs).
+set(NC_LINK_FORMATS VST3)
+if(APPLE)
+    list(APPEND NC_LINK_FORMATS AU)
+endif()
 
 juce_add_plugin(NuvoCrateLink
     PRODUCT_NAME "NuvoCrate Link"
@@ -7,7 +12,8 @@ juce_add_plugin(NuvoCrateLink
     VERSION ${PROJECT_VERSION}
     PLUGIN_MANUFACTURER_CODE Nvcr
     PLUGIN_CODE NcLk
-    FORMATS VST3
+    FORMATS ${NC_LINK_FORMATS}
+    AU_MAIN_TYPE kAudioUnitType_Effect
     IS_SYNTH FALSE
     NEEDS_MIDI_INPUT FALSE
     NEEDS_MIDI_OUTPUT FALSE

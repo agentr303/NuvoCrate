@@ -210,7 +210,7 @@ void SourcesPanel::showRootMenu(const Item& it)
 {
     juce::PopupMenu m;
     m.addItem(1, "Rescan now");
-    m.addItem(2, "Show in Explorer");
+    m.addItem(2, "Show in " + link::fileManagerName());
     m.addSeparator();
     m.addItem(3, "Remove from library (files stay where they are)");
     m.showMenuAsync({}, [this, it](int r) {
@@ -941,7 +941,7 @@ void ResultsPanel::showRowMenu(int row)
     m.addItem(2, "Find similar sounds");
     m.addSeparator();
     m.addItem(3, r.favourite ? "Remove from favourites" : "Favourite");
-    m.addItem(4, "Show in Explorer");
+    m.addItem(4, "Show in " + link::fileManagerName());
     m.addItem(5, "Analyse again");
     m.showMenuAsync({}, [this, r, cols](int res) {
         if (res == 1)
@@ -1276,7 +1276,7 @@ InspectorPanel::InspectorPanel(BrowseView& o) : Module("INSPECTOR"), owner(o)
             owner.detailChanged();
         });
     };
-    reveal = makeKey(*this, keys, "SHOW IN EXPLORER", "Open the folder that holds this file", "folder");
+    reveal = makeKey(*this, keys, "SHOW IN " + link::fileManagerName().toUpperCase(), "Open the folder that holds this file", "folder");
     reveal->onClick = [this] {
         if (detail)
             detail->row.file.revealToUser();

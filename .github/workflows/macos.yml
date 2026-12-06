@@ -1,0 +1,117 @@
+# The macOS (Apple silicon) build: the app, NuvoCrate Link as VST3 and AU, the tests, pluginval and auval, then a zip.
+# Run by hand (Actions > macOS (Apple silicon) > Run workflow). With a release tag (v0.1.2), that tag is built and the
+# zip is added to its GitHub release. macOS minutes cost more than Windows ones, so this doesn't run on every push.
+name: macOS (Apple silicon)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to build and upload the zip to (empty: build main, keep the zip as a workflow artifact)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  macos-arm64:
+    runs-on: macos-14
+    env:
+      ARTEFACTS: build/plugins/link/NuvoCrateLink_artefacts/Release
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64
+          -DNC_BUILD_APP=ON -DNC_BUILD_LINK=ON -DNC_BUILD_TESTS=ON
+
+      - name: Build
+        run: >
+          cmake --build build --parallel 4 --target
+          NuvoCrate NuvoCrateLink_VST3 NuvoCrateLink_AU nc_render_link_ui NuvoAnalysisTests NuvoCrateCoreTests NuvoCrateLinkPluginTests
+
+      - name: Tests
+        run: |
+          set -e
+          for t in NuvoAnalysisTests NuvoCrateCoreTests NuvoCrateLinkPluginTests; do
+            "build/tests/${t}_artefacts/Release/${t}"
+          done
+
+      - name: Sign (ad hoc)
+        run: |
+          set -e
+          codesign --force --deep --sign - "build/apps/nuvocrate/NuvoCrate_artefacts/Release/NuvoCrate.app"
+          codesign --force --deep --sign - "$ARTEFACTS/VST3/NuvoCrate Link.vst3"
+          codesign --force --deep --sign - "$ARTEFACTS/AU/NuvoCrate Link.component"
+          file "build/apps/nuvocrate/NuvoCrate_artefacts/Release/NuvoCrate.app/Contents/MacOS/NuvoCrate"
+
+      - name: pluginval (VST3, strictness 10)
+        run: |
+          set -e
+          gh release download v1.0.4 -R Tracktion/pluginval -p pluginval_macOS.zip -D pluginval
+          unzip -q pluginval/pluginval_macOS.zip -d pluginval
+          pluginval/pluginval.app/Contents/MacOS/pluginval --strictness-level 10 --validate-in-process --skip-gui-tests \
+            --timeout-ms 600000 --validate "$ARTEFACTS/VST3/NuvoCrate Link.vst3"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: auval (AU)
+        run: |
+          set -e
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R "$ARTEFACTS/AU/NuvoCrate Link.component" ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          sleep 2
+          auval -a | grep -i nuvocrate || true
+          auval -strict -v aufx NcLk Nvcr
+
+      - name: UI snapshots
+        run: |
+          set -e
+          mkdir -p snapshots
+          app="build/apps/nuvocrate/NuvoCrate_artefacts/Release/NuvoCrate.app/Contents/MacOS/NuvoCrate"
+          "$app" --snapshot snapshots/browse.png
+          "$app" --snapshot snapshots/edit.png --edit
+          tool=$(find build/plugins/link/nc_render_link_ui_artefacts/Release -maxdepth 1 -type f -perm -u+x | head -1)
+          "$tool" snapshots
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-snapshots
+          path: snapshots
+
+      - name: Package
+        id: package
+        run: |
+          set -e
+          version=$(sed -n 's/^project(NuvoCrate VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          name="NuvoCrate-${version}-macos-arm64"
+          mkdir -p "dist/$name/licences"
+          cp -R "build/apps/nuvocrate/NuvoCrate_artefacts/Release/NuvoCrate.app" "dist/$name/"
+          cp -R "$ARTEFACTS/VST3/NuvoCrate Link.vst3" "dist/$name/"
+          cp -R "$ARTEFACTS/AU/NuvoCrate Link.component" "dist/$name/"
+          cp docs/release/README-macos.txt "dist/$name/README.txt"
+          cp LICENSE "dist/$name/LICENSE.txt"
+          cp THIRD_PARTY_NOTICES.md "dist/$name/"
+          cp third_party/signalsmith/LICENSE-signalsmith-stretch.txt "dist/$name/licences/signalsmith-stretch-LICENSE.txt"
+          cp third_party/signalsmith/signalsmith-linear/LICENSE.txt "dist/$name/licences/signalsmith-linear-LICENSE.txt"
+          cp apps/nuvocrate/assets/fonts/OFL-Inter.txt "dist/$name/licences/Inter-OFL.txt"
+          cp third_party/lucide/LICENSE.txt "dist/$name/licences/lucide-LICENSE.txt"
+          (cd dist && ditto -c -k --keepParent "$name" "$name.zip")
+          ls -la dist
+          echo "zip=dist/$name.zip" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64-zip
+          path: ${{ steps.package.outputs.zip }}
+
+      - name: Add to the release
+        if: ${{ inputs.release_tag != '' }}
+        run: gh release upload "${{ inputs.release_tag }}" "${{ steps.package.outputs.zip }}" --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
