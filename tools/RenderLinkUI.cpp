@@ -98,6 +98,15 @@ int main(int argc, char* argv[])
                 save(*e, folder.getChildFile("link-typing.png"));
             }
         e.reset();
+        // LOCK on: the key held.
+        s = p.settings();
+        s.locked = true;
+        p.setSettings(s);
+        run(p, head, 10);
+        e.reset(p.createEditor());
+        pump(200);
+        save(*e, folder.getChildFile("link-locked.png"));
+        e.reset();
         server.stop();
     }
     return 0;

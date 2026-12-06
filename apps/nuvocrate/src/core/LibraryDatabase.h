@@ -24,6 +24,8 @@
 struct sqlite3;
 struct sqlite3_stmt;
 
+#include "Wave.h"
+
 namespace nuvocrate
 {
 enum class SampleStatus { pending = 0, ok = 1, error = 2, missing = 3 };
@@ -167,6 +169,9 @@ public:
     // Ids above `afterId`, in order; a file on a drive that is not connected comes back as juce::File().
     std::vector<std::pair<juce::int64, juce::File>> unhashed(juce::int64 afterId, int limit);
     void setHashes(const std::vector<std::pair<juce::int64, juce::String>>& hashes);
+    // Samples analysed before the waveform had a colour (schema v4), and storing it.
+    std::vector<std::pair<juce::int64, juce::File>> untoned(juce::int64 afterId, int limit);
+    void setTones(const std::vector<std::pair<juce::int64, std::array<std::uint8_t, 256>>>& tones);
 
     struct AnalysisResult
     {
@@ -184,7 +189,7 @@ public:
     std::vector<SampleRow> rows(const std::vector<juce::int64>& ids); // in the order given; missing ids left out
     std::optional<SampleDetail> detail(juce::int64 id);
     std::optional<SampleRow> row(juce::int64 id);
-    std::array<std::uint8_t, 256> overview(juce::int64 id);
+    Wave wave(juce::int64 id);
     int countAll();
     int countPending();
 

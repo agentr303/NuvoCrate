@@ -92,12 +92,17 @@ void SourcesPanel::refresh()
 {
     auto& db = owner.core.db;
     items.clear();
-    items.push_back({ Item::header, "LIBRARY" });
+    const auto header = [this](const juce::String& text, const juce::String& icon) {
+        Item h { Item::header, text };
+        h.icon = icon;
+        items.push_back(h);
+    };
+    header("LIBRARY", "library");
     items.push_back({ Item::source, "All samples", db.countAll(), false, Filter::Source::all });
     items.push_back({ Item::source, "Favourites", -1, false, Filter::Source::favourites });
     items.push_back({ Item::source, "Recently played", -1, false, Filter::Source::recent });
     items.push_back({ Item::source, "Dragged to DAW", -1, false, Filter::Source::dragged });
-    items.push_back({ Item::header, "FOLDERS" });
+    header("FOLDERS", "folders");
     for (const auto& r : db.roots())
     {
         Item root { Item::source, r.name, r.count, false, Filter::Source::root, r.id };
@@ -110,14 +115,14 @@ void SourcesPanel::refresh()
                     items.push_back({ Item::source, name, count, true, Filter::Source::folder, r.id, name });
                 }
     }
-    items.push_back({ Item::header, "COLLECTIONS" });
+    header("COLLECTIONS", "bookmark");
     for (const auto& c : db.collections())
     {
         Item it { Item::source, c.name, c.count, false, Filter::Source::collection, c.id };
         it.swatch = juce::Colour(c.colour);
         items.push_back(it);
     }
-    items.push_back({ Item::header, "TOOLS" });
+    header("TOOLS", "wrench");
     items.push_back({ Item::source, "Duplicates", -1, false, Filter::Source::duplicates });
     list.updateContent();
     list.repaint();
@@ -147,7 +152,16 @@ void SourcesPanel::paintListBoxItem(int row, juce::Graphics& g, int w, int h, bo
     auto r = juce::Rectangle<int>(0, 0, w, h);
     if (it.kind == Item::header)
     {
-        paintCaption(g, r.withTrimmedLeft(8).withTrimmedTop(8), it.text);
+        // Headings in the accent, larger than the module captions, so the list reads as groups.
+        auto line = r.withTrimmedLeft(8).withTrimmedTop(6);
+        if (it.icon.isNotEmpty())
+        {
+            drawIcon(g, it.icon, line.removeFromLeft(14).toFloat().withSizeKeepingCentre(14, 14), theme::accent);
+            line.removeFromLeft(7);
+        }
+        g.setFont(theme::caption(10.5f));
+        g.setColour(theme::accent);
+        g.drawText(it.text, line, juce::Justification::centredLeft, false);
         return;
     }
     if (isCurrent(it))
@@ -672,20 +686,22 @@ void ResultsPanel::paintCell(juce::Graphics& g, int row, int column, int w, int 
         {
             if (pending || r.status == SampleStatus::error)
                 break;
-            const auto ov = owner.core.db.overview(r.id);
+            const auto wv = owner.core.db.wave(r.id);
+            const auto& ov = wv.overview;
             const auto b = area.toFloat().reduced(0, 5);
-            juce::Path p;
             const int n = 64;
+            const auto plain = isPreview ? theme::waveMono : theme::t3.brighter(0.2f);
             for (int i = 0; i < n; ++i)
             {
                 int peak = 0;
                 for (int k = i * 4; k < i * 4 + 4; ++k)
                     peak = std::max<int>(peak, ov[static_cast<std::size_t>(k)]);
                 const float v = std::max(0.5f, peak / 255.0f * b.getHeight() * 0.5f);
-                p.addRectangle(b.getX() + b.getWidth() * i / n, b.getCentreY() - v, b.getWidth() / n * 0.7f, 2 * v);
+                // Each bar in the colour of its sound; dimmer than the one playing, so the preview stands out.
+                const auto c = toneAt(ov, wv.tone, i * 4 - 2, i * 4 + 6);
+                g.setColour(c ? (isPreview ? *c : c->withMultipliedSaturation(0.75f).withMultipliedBrightness(0.6f)) : plain);
+                g.fillRect(juce::Rectangle<float>(b.getX() + b.getWidth() * i / n, b.getCentreY() - v, b.getWidth() / n * 0.7f, 2 * v));
             }
-            g.setColour(isPreview ? theme::waveMono : theme::t3.brighter(0.2f));
-            g.fillPath(p);
             if (isPreview)
             {
                 const float x = b.getX() + b.getWidth() * owner.core.engine.position(0);
@@ -1071,12 +1087,11 @@ void PreviewPanel::showSample(const std::optional<SampleRow>& row)
     drag.setEnabled(any && row->online);
     if (! any)
     {
-        wave.setOverview({}, false);
+        wave.setWave({}, false);
         setTitle("PREVIEW");
         return;
     }
-    const auto ov = owner.core.db.overview(row->id);
-    wave.setOverview(ov, row->status == SampleStatus::ok);
+    wave.setWave(owner.core.db.wave(row->id), row->status == SampleStatus::ok);
     wave.setEmptyText(row->status == SampleStatus::pending ? "Analysing..." : row->status == SampleStatus::error ? "Can't read this file" : "");
     const double beats = row->type == 2 && row->bars > 0 ? row->bars * 4.0 : 0.0;
     wave.setGrid(beats, 4);

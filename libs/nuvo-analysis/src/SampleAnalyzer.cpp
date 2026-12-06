@@ -453,6 +453,79 @@ RootReading oneShotRoot(const juce::AudioBuffer<float>& audio, double sampleRate
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+std::array<std::uint8_t, 256> makeTone(const std::vector<float>& mono, double sampleRate)
+{
+    std::array<std::uint8_t, 256> out {};
+    const auto n = static_cast<std::int64_t>(mono.size());
+    if (n < 32 || sampleRate <= 0.0)
+        return out;
+    constexpr int size = 2048, maxFrames = 4;
+    signalsmith::linear::Pow2RealFFT<float> fft(size);
+    std::vector<float> window(size), frame(size);
+    for (int i = 0; i < size; ++i)
+        window[static_cast<std::size_t>(i)] = 0.5f - 0.5f * std::cos(2.0f * juce::MathConstants<float>::pi * static_cast<float>(i) / size);
+    std::vector<std::complex<float>> spectrum(size / 2 + 1);
+    const double lowHz = 40.0, highHz = std::min(12000.0, 0.48 * sampleRate), binHz = sampleRate / size;
+    const int k0 = std::max(1, static_cast<int>(std::ceil(lowHz / binHz)));
+    const int k1 = std::min(size / 2 - 1, static_cast<int>(std::floor(highHz / binHz)));
+    if (k1 <= k0)
+        return out;
+    std::vector<double> position(static_cast<std::size_t>(k1 + 1), 0.0), mags(static_cast<std::size_t>(k1 + 1), 0.0);
+    for (int k = k0; k <= k1; ++k) // 0 at 40 Hz, 1 at 12 kHz
+        position[static_cast<std::size_t>(k)] = std::clamp(std::log(k * binHz / lowHz) / std::log(highHz / lowHz), 0.0, 1.0);
+
+    float globalPeak = 0.0f;
+    for (float v : mono)
+        globalPeak = std::max(globalPeak, std::abs(v));
+    if (globalPeak < 1.0e-6f)
+        return out;
+
+    for (std::int64_t b = 0; b < 256; ++b)
+    {
+        const std::int64_t from = b * n / 256, to = std::max(from + 1, (b + 1) * n / 256);
+        float colPeak = 0.0f;
+        for (std::int64_t i = from; i < to && i < n; ++i)
+            colPeak = std::max(colPeak, std::abs(mono[static_cast<std::size_t>(i)]));
+        if (colPeak < globalPeak * 0.003f) // under -50 dB of the sample's peak: no colour to speak of
+            continue;
+        const int frames = static_cast<int>(std::clamp<std::int64_t>((to - from) / size, 1, maxFrames));
+        std::fill(mags.begin(), mags.end(), 0.0);
+        for (int f = 0; f < frames; ++f)
+        {
+            const std::int64_t centre = from + static_cast<std::int64_t>((f + 0.5) * static_cast<double>(to - from) / frames);
+            const std::int64_t start = centre - size / 2;
+            for (int i = 0; i < size; ++i)
+            {
+                const std::int64_t at = start + i;
+                frame[static_cast<std::size_t>(i)] = at >= 0 && at < n ? mono[static_cast<std::size_t>(at)] * window[static_cast<std::size_t>(i)] : 0.0f;
+            }
+            fft.fft(frame.data(), spectrum.data());
+            for (int k = k0; k <= k1; ++k)
+                mags[static_cast<std::size_t>(k)] += std::abs(spectrum[static_cast<std::size_t>(k)]);
+        }
+        double top = 0.0;
+        for (int k = k0; k <= k1; ++k)
+            top = std::max(top, mags[static_cast<std::size_t>(k)]);
+        const double floor = top * 1.0e-3; // bins 60 dB under the strongest don't count: noise would pull every colour to the middle
+        double total = 0.0, weighted = 0.0;
+        for (int k = k0; k <= k1; ++k)
+            if (const double m = mags[static_cast<std::size_t>(k)]; m > floor)
+            {
+                total += m;
+                weighted += m * position[static_cast<std::size_t>(k)];
+            }
+        if (total > 0.0)
+            out[static_cast<std::size_t>(b)] = static_cast<std::uint8_t>(1 + std::lround(254.0 * std::clamp(weighted / total, 0.0, 1.0)));
+    }
+    return out;
+}
+
+std::array<std::uint8_t, 256> makeTone(const juce::AudioBuffer<float>& audio, double sampleRate)
+{
+    return makeTone(toMono(audio, audio.getNumSamples()), sampleRate);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 SampleInfo analyseSample(const juce::AudioBuffer<float>& audio, double sampleRate, const juce::String& fileName,
                          const juce::String& folders, const EmbeddedMetadata& meta, const AnalysisOptions& options)
 {
@@ -481,6 +554,7 @@ SampleInfo analyseSample(const juce::AudioBuffer<float>& audio, double sampleRat
     }
     const auto mono = toMono(body, n);
     info.overview = makeOverview(mono);
+    info.tone = makeTone(mono, sampleRate);
     if (body.getMagnitude(0, n) < 1.0e-5f)
     {
         info.type = SampleType::oneShot;

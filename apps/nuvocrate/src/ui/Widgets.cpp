@@ -286,10 +286,51 @@ std::optional<int> parseTypedKey(const juce::String& raw)
     return rk::keyIndex(hint->tonic, hint->minor);
 }
 
-// ---- WaveView --------------------------------------------------------------------------------------------------------
-void WaveView::setOverview(const std::array<std::uint8_t, 256>& o, bool valid)
+// ---- Waveform colour ---------------------------------------------------------------------------------------------------
+std::optional<juce::Colour> toneAt(const std::array<std::uint8_t, 256>& overview, const std::array<std::uint8_t, 256>& tone,
+                                   int from, int to)
 {
-    overview = o;
+    // The louder columns say more about the colour than the quiet ones around them.
+    double sum = 0.0, weight = 0.0;
+    for (int i = std::max(0, from); i < std::min(256, to); ++i)
+        if (tone[static_cast<std::size_t>(i)] > 0)
+        {
+            const double w = 0.05 + overview[static_cast<std::size_t>(i)] / 255.0;
+            sum += w * tone[static_cast<std::size_t>(i)];
+            weight += w;
+        }
+    if (weight <= 0.0)
+        return std::nullopt;
+    return theme::toneColour(static_cast<int>(std::lround(sum / weight)));
+}
+
+std::optional<juce::ColourGradient> toneGradient(const std::array<std::uint8_t, 256>& overview,
+                                                 const std::array<std::uint8_t, 256>& tone, float x0, float x1, bool reversed)
+{
+    juce::ColourGradient grad;
+    grad.point1 = { x0, 0.0f };
+    grad.point2 = { x1, 0.0f };
+    grad.isRadial = false;
+    int stops = 0;
+    for (int i = 0; i < 256; i += 2)
+        if (const auto c = toneAt(overview, tone, i - 3, i + 5))
+        {
+            const double centre = (i + 1.0) / 256.0;
+            grad.addColour(reversed ? 1.0 - centre : centre, c->withAlpha(0.95f));
+            ++stops;
+        }
+    if (stops == 0)
+        return std::nullopt;
+    if (stops == 1)
+        grad.addColour(0.0, grad.getColour(0));
+    return grad;
+}
+
+// ---- WaveView --------------------------------------------------------------------------------------------------------
+void WaveView::setWave(const Wave& w, bool valid)
+{
+    overview = w.overview;
+    tone = w.tone;
     hasOverview = valid;
     repaint();
 }
@@ -372,8 +413,20 @@ void WaveView::paint(juce::Graphics& g)
         p.lineTo(x, mid + overview[static_cast<std::size_t>(idx)] / 255.0f * half);
     }
     p.closeSubPath();
-    g.setGradientFill(juce::ColourGradient(colour.withAlpha(0.95f), 0, r.getY(), colour.withAlpha(0.55f), 0, mid, true));
-    g.fillPath(p);
+    if (auto colours = toneGradient(overview, tone, r.getX(), r.getRight(), reversed))
+    {
+        juce::Graphics::ScopedSaveState save(g);
+        g.reduceClipRegion(p);
+        g.setGradientFill(*colours);
+        g.fillRect(r);
+        g.setGradientFill(juce::ColourGradient(juce::Colours::transparentBlack, 0, r.getY(), juce::Colour(0x70000000), 0, mid, true));
+        g.fillRect(r);
+    }
+    else
+    {
+        g.setGradientFill(juce::ColourGradient(colour.withAlpha(0.95f), 0, r.getY(), colour.withAlpha(0.55f), 0, mid, true));
+        g.fillPath(p);
+    }
 
     // Hits.
     g.setColour(juce::Colour(0x55ffffff));

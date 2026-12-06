@@ -32,6 +32,7 @@ private:
         juce::String folder;
         juce::Colour swatch = juce::Colours::transparentBlack;
         bool offline = false;
+        juce::String icon; // headers
     };
     int getNumRows() override { return static_cast<int>(items.size()); }
     void paintListBoxItem(int row, juce::Graphics&, int w, int h, bool selected) override;

@@ -20,6 +20,11 @@ Copyright (c) 2016 The Inter Project Authors. SIL Open Font License 1.1, full te
 [`apps/nuvocrate/assets/fonts/OFL-Inter.txt`](apps/nuvocrate/assets/fonts/OFL-Inter.txt). Embedded in the app and the
 plugin, as in NuvoDeck.
 
+### Lucide icons (`apps/nuvocrate/src/ui/LookAndFeel.cpp`)
+Path data of the Lucide icons `lock`, `lock-open`, `link-horizontal`, `library-big`, `folders`, `bookmark` and `wrench`
+(https://lucide.dev). Copyright (c) Lucide Icons and Contributors, ISC License; icons derived from Feather, Copyright
+(c) 2013-present Cole Bemis, MIT License. Full text in [`third_party/lucide/LICENSE.txt`](third_party/lucide/LICENSE.txt).
+
 ## Shared with the author's other products
 
 ### nuvo-analysis (`libs/nuvo-analysis/`)

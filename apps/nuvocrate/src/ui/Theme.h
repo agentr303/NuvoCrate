@@ -50,6 +50,20 @@ inline juce::Colour layerColour(int layer)
 inline const juce::Colour waveLow  { 0xff2f6dff };
 inline const juce::Colour waveMid  { 0xffffa726 };
 inline const juce::Colour waveMono { 0xff8fd6ff };
+// A waveform column's colour from where its sound sits (the analysis' tone, 1 low .. 255 high), on NuvoDeck's scale:
+// bass blue, through violet and pink to the mids' amber, then pale yellow to near-white highs. 0 (no reading): none.
+inline juce::Colour toneColour(int tone)
+{
+    static const juce::ColourGradient scale = [] {
+        juce::ColourGradient s(waveLow, 0.0f, 0.0f, juce::Colour(0xfff4f8ff), 1.0f, 0.0f, false);
+        s.addColour(0.22, juce::Colour(0xff7a5cff));
+        s.addColour(0.40, juce::Colour(0xffff5c8a));
+        s.addColour(0.55, waveMid);
+        s.addColour(0.75, juce::Colour(0xffffe08a));
+        return s;
+    }();
+    return scale.getColourAtPosition(juce::jlimit(0.0, 1.0, (tone - 1) / 254.0));
+}
 inline const juce::Colour gridBar  { 0xffff8a00 };
 inline const juce::Colour gridBeat { 0x40fff3a0 };
 

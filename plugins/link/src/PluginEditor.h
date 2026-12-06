@@ -19,6 +19,7 @@ private:
     void timerCallback() override;
     void update(const std::function<void(LinkProcessor::Settings&)>& change);
     void pickManualKey();
+    void setManualKey(int key);
     void typeManualKey();
 
     LinkProcessor& processor;

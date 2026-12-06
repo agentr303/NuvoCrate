@@ -84,11 +84,11 @@ void LaneStrip::refresh()
     transpose.setEnabled(any);
     if (any)
     {
-        wave.setOverview(core.db.overview(row.id), true);
+        wave.setWave(core.db.wave(row.id), true);
         wave.setGrid(row.type == 2 && row.bars > 0 ? row.bars * 4.0 : 0.0, 4);
     }
     else
-        wave.setOverview({}, false);
+        wave.setWave({}, false);
     sliceMutes = 0;
     semis = 0;
     mute->setToggleState(false, juce::dontSendNotification);

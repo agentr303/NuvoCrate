@@ -24,7 +24,7 @@ LinkEditor::LinkEditor(LinkProcessor& p) : juce::AudioProcessorEditor(p), proces
     keyWell.onClick = [this] { typeManualKey(); };
     keyWell.onMenu = [this] { pickManualKey(); };
     keyWell.setMouseCursor(juce::MouseCursor::IBeamCursor);
-    lock = makeKey(*this, keys, "LOCK", "Hold the current key (stop listening for changes)");
+    lock = makeKey(*this, keys, {}, "Hold the current key (stop listening for changes)", "lockOpen");
     lock->setClickingTogglesState(true);
     lock->onClick = [this] { update([this](auto& s) { s.locked = lock->getToggleState(); }); };
 
@@ -75,11 +75,19 @@ void LinkEditor::typeManualKey()
         const auto k = parseTypedKey(text);
         if (! k || *k < 0)
             return false;
-        update([k](auto& set) {
-            set.manualKey = *k;
-            set.keySource = link::keySources::manual;
-        });
+        setManualKey(*k);
         return true;
+    });
+}
+
+// A key chosen by hand (typed or from the menu) is the session key from now on: SOURCE goes to MANUAL, and a held key
+// is let go (LOCK would keep sending the old one).
+void LinkEditor::setManualKey(int key)
+{
+    update([key](auto& s) {
+        s.manualKey = key;
+        s.keySource = link::keySources::manual;
+        s.locked = false;
     });
 }
 
@@ -98,7 +106,7 @@ void LinkEditor::pickManualKey()
     m.addSubMenu("Major keys", major);
     m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&keyWell), [this](int r) {
         if (r > 0)
-            update([r](auto& s) { s.manualKey = r - 1; });
+            setManualKey(r - 1);
     });
 }
 
@@ -151,6 +159,13 @@ void LinkEditor::timerCallback()
         output.setSelected(s.output);
     output.setLitColour(s.output == 0 ? theme::accent : theme::layerColour(s.output - 1));
     lock->setToggleState(s.locked, juce::dontSendNotification);
+    if (const juce::String icon = s.locked ? "lock" : "lockOpen"; lock->getProperties()[look::icon].toString() != icon)
+    {
+        lock->getProperties().set(look::icon, icon);
+        lock->setTooltip(s.locked ? "Locked: the key is held. Click to follow the source again."
+                                  : "Hold the current key (stop listening for changes)");
+        lock->repaint();
+    }
     aux->setToggleState(s.aux, juce::dontSendNotification);
     input->setToggleState(s.passInput, juce::dontSendNotification);
     repaint(ringArea);

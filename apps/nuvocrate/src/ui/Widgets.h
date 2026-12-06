@@ -8,6 +8,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "LookAndFeel.h"
+#include "core/Wave.h"
 
 namespace nuvocrate
 {
@@ -101,11 +102,12 @@ private:
 // typed; std::nullopt when it isn't a key.
 std::optional<int> parseTypedKey(const juce::String& text);
 
-// The preview / lane waveform: the 256-point overview, a ruler of bars and beats, slices, a playhead.
+// The preview / lane waveform: the 256-point overview coloured by where its sound sits (low blue .. high white), a
+// ruler of bars and beats, slices, a playhead.
 class WaveView : public juce::Component
 {
 public:
-    void setOverview(const std::array<std::uint8_t, 256>& o, bool valid = true);
+    void setWave(const Wave& w, bool valid = true);
     void setGrid(double beats, int beatsPerBar) { gridBeats = beats; perBar = beatsPerBar; repaint(); }
     void setOnsets(std::vector<double> fractions) { onsets = std::move(fractions); repaint(); }
     void setPlayhead(float p, bool playing);
@@ -120,16 +122,23 @@ public:
     void mouseDown(const juce::MouseEvent& e) override;
 
 private:
-    std::array<std::uint8_t, 256> overview {};
+    std::array<std::uint8_t, 256> overview {}, tone {};
     bool hasOverview = false, reversed = false, ruler = true, playing = false;
     double gridBeats = 0.0;
     int perBar = 4;
     std::vector<double> onsets;
     float playhead = -1.0f;
-    juce::Colour colour = theme::waveMono;
+    juce::Colour colour = theme::waveMono; // with no tone reading
     juce::uint16 sliceMutes = 0;
     juce::String emptyText;
 };
+
+// The colour of the waveform over columns [from, to) of 256 (from the tone, weighted by loudness); none with no reading.
+std::optional<juce::Colour> toneAt(const std::array<std::uint8_t, 256>& overview, const std::array<std::uint8_t, 256>& tone,
+                                   int from, int to);
+// A left-to-right gradient of those colours from x0 to x1; none with no reading.
+std::optional<juce::ColourGradient> toneGradient(const std::array<std::uint8_t, 256>& overview,
+                                                 const std::array<std::uint8_t, 256>& tone, float x0, float x1, bool reversed);
 
 // Small caption painter: "BPM" above a control.
 void paintCaption(juce::Graphics& g, juce::Rectangle<int> r, const juce::String& text, juce::Colour c = theme::t3);

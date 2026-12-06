@@ -1,11 +1,48 @@
 #include "LookAndFeel.h"
 
+#include <map>
+#include <vector>
+
 namespace nuvocrate
 {
+namespace
+{
+// Icons from Lucide (lucide.dev, ISC licence; third_party/lucide/LICENSE.txt): SVG path data on its 24-unit grid, drawn
+// as Lucide draws them, stroked with round caps and joins. Rectangles and lines are written as paths.
+const std::map<juce::String, std::vector<const char*>>& lucideIcons()
+{
+    static const std::map<juce::String, std::vector<const char*>> icons {
+        { "lock", { "M5 11h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2z", "M7 11V7a5 5 0 0 1 10 0v4" } },
+        { "lockOpen", { "M5 11h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2z", "M7 11V7a5 5 0 0 1 9.9-1" } },
+        { "link", { "M9 17H7A5 5 0 0 1 7 7h2", "M15 7h2a5 5 0 1 1 0 10h-2", "M8 12h8" } }, // link-horizontal
+        { "library", { "M4 3h6a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z", "M7 3v18",
+                       "M20.4 18.9c.2.5-.1 1.1-.6 1.3l-1.9.7c-.5.2-1.1-.1-1.3-.6L11.1 5.1c-.2-.5.1-1.1.6-1.3l1.9-.7c.5-.2 1.1.1 1.3.6Z" } }, // library-big
+        { "folders", { "M20 5a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h2.5a1.5 1.5 0 0 1 1.2.6l.6.8a1.5 1.5 0 0 0 1.2.6z",
+                       "M3 8.268a2 2 0 0 0-1 1.738V19a2 2 0 0 0 2 2h11a2 2 0 0 0 1.732-1" } },
+        { "bookmark", { "M17 3a2 2 0 0 1 2 2v15a1 1 0 0 1-1.496.868l-4.512-2.578a2 2 0 0 0-1.984 0l-4.512 2.578A1 1 0 0 1 5 20V5a2 2 0 0 1 2-2z" } },
+        { "wrench", { "M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z" } },
+    };
+    return icons;
+}
+} // namespace
+
 void drawIcon(juce::Graphics& g, const juce::String& name, juce::Rectangle<float> r, juce::Colour c)
 {
     g.setColour(c);
     const auto b = r.withSizeKeepingCentre(std::min(r.getWidth(), r.getHeight()), std::min(r.getWidth(), r.getHeight()));
+    if (const auto it = lucideIcons().find(name); it != lucideIcons().end())
+    {
+        static std::map<juce::String, juce::Path> cache;
+        auto& path = cache[name];
+        if (path.isEmpty())
+            for (const auto* d : it->second)
+                path.addPath(juce::Drawable::parseSVGPath(d));
+        const float k = b.getWidth() / 24.0f;
+        auto p = path;
+        p.applyTransform(juce::AffineTransform::scale(k).translated(b.getX(), b.getY()));
+        g.strokePath(p, juce::PathStrokeType(std::max(1.2f, 2.2f * k), juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        return;
+    }
     const float s = b.getWidth() / 14.0f;
     const auto pt = [&](float x, float y) { return juce::Point<float>(b.getX() + x * s, b.getY() + y * s); };
     juce::Path p;
@@ -101,11 +138,6 @@ void drawIcon(juce::Graphics& g, const juce::String& name, juce::Rectangle<float
             g.fillPath(p);
             return;
         }
-    }
-    else if (name == "link")
-    {
-        p.addRoundedRectangle(juce::Rectangle<float>(pt(1.5f, 5), pt(7.5f, 9)), 2.0f * s);
-        p.addRoundedRectangle(juce::Rectangle<float>(pt(6.5f, 5), pt(12.5f, 9)), 2.0f * s);
     }
     else if (name == "reverse")
     {

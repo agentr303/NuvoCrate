@@ -280,6 +280,42 @@ TEST("analysis: the overview and features are filled and loudness-independent")
     CHECK(diff < 0.05);
 }
 
+TEST("analysis: the waveform's colour follows where the sound sits")
+{
+    const double rate = 44100.0;
+    const auto tone = [rate](double hz, float gain) {
+        std::vector<float> m(static_cast<std::size_t>(rate));
+        for (std::size_t i = 0; i < m.size(); ++i)
+            m[i] = gain * static_cast<float>(std::sin(2.0 * juce::MathConstants<double>::pi * hz * static_cast<double>(i) / rate));
+        return nuvo::analysis::makeTone(m, rate);
+    };
+    const auto mean = [](const std::array<std::uint8_t, 256>& t) {
+        double s = 0.0;
+        int n = 0;
+        for (auto v : t)
+            if (v > 0)
+            {
+                s += v;
+                ++n;
+            }
+        return n > 0 ? s / n : 0.0;
+    };
+    const double low = mean(tone(60.0, 0.5f)), mid = mean(tone(700.0, 0.5f)), high = mean(tone(8000.0, 0.5f));
+    CHECK(low > 0.0 && low < 50.0);
+    CHECK(mid > low + 60.0);
+    CHECK(high > mid + 60.0);
+    CHECK_NEAR(mean(tone(700.0, 0.05f)), mid, 2.0); // not loudness
+    const auto silent = nuvo::analysis::makeTone(std::vector<float>(44100, 0.0f), rate);
+    CHECK(mean(silent) == 0.0);
+
+    // In the analysis: a loop of drums has colour across it.
+    const auto a = analyseSample(nctest::drumLoop(124.0, 1, rate), rate, "a.wav");
+    int coloured = 0;
+    for (auto v : a.tone)
+        coloured += v > 0 ? 1 : 0;
+    CHECK(coloured > 100);
+}
+
 int main(int argc, char* argv[])
 {
     return nctest::runAllTests(argc > 1 ? juce::String(argv[1]) : juce::String());

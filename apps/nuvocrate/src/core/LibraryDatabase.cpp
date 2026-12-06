@@ -12,7 +12,7 @@ namespace nuvocrate
 {
 namespace
 {
-constexpr int schemaVersion = 3;
+constexpr int schemaVersion = 4;
 
 // RAII statement.
 class Stmt
@@ -218,14 +218,11 @@ bool LibraryDatabase::migrate()
     }
     if (version >= schemaVersion)
         return true;
-    if (version == 2)
-        // v3: duplicates are found by a hash of the whole file (v2 hashed only its size, first and last 64 KB, so
-        // different samples of one length with silent ends matched). The old hashes go; the scanner makes new ones.
-        return exec("BEGIN; UPDATE samples SET hash=NULL; PRAGMA user_version=3; COMMIT;");
     if (version == 1)
+    {
         // v2: the waveform, features and onsets move out of `samples`, which the browser scans on every keystroke.
-        // (Then v3 on the next line's call.)
-        return exec(R"SQL(
+        // (And v3's step, below.)
+        if (! exec(R"SQL(
 BEGIN;
 CREATE TABLE sample_data(id INTEGER PRIMARY KEY REFERENCES samples(id) ON DELETE CASCADE, overview BLOB, features BLOB, onsets BLOB);
 INSERT INTO sample_data(id, overview, features, onsets) SELECT id, overview, features, onsets FROM samples WHERE overview IS NOT NULL;
@@ -236,7 +233,22 @@ CREATE INDEX IF NOT EXISTS samples_name ON samples(name COLLATE NOCASE, status);
 UPDATE samples SET hash=NULL;
 PRAGMA user_version=3;
 COMMIT;
-)SQL");
+)SQL"))
+            return false;
+        version = 3;
+    }
+    if (version == 2)
+    {
+        // v3: duplicates are found by a hash of the whole file (v2 hashed only its size, first and last 64 KB, so
+        // different samples of one length with silent ends matched). The old hashes go; the scanner makes new ones.
+        if (! exec("BEGIN; UPDATE samples SET hash=NULL; PRAGMA user_version=3; COMMIT;"))
+            return false;
+        version = 3;
+    }
+    if (version == 3)
+        // v4: the waveform's colour (where the sound sits, low to high). The scanner fills it in for samples already
+        // analysed.
+        return exec("BEGIN; ALTER TABLE sample_data ADD COLUMN tone BLOB; PRAGMA user_version=4; COMMIT;");
     const char* schema = R"SQL(
 BEGIN;
 CREATE TABLE IF NOT EXISTS volumes(id INTEGER PRIMARY KEY, serial INTEGER UNIQUE NOT NULL, label TEXT, last_root TEXT);
@@ -262,7 +274,7 @@ CREATE TABLE IF NOT EXISTS samples(
     added INTEGER, last_played INTEGER, play_count INTEGER NOT NULL DEFAULT 0, dragged INTEGER,
     UNIQUE(volume_id, rel_path));
 CREATE TABLE IF NOT EXISTS sample_data(id INTEGER PRIMARY KEY REFERENCES samples(id) ON DELETE CASCADE,
-    overview BLOB, features BLOB, onsets BLOB);
+    overview BLOB, features BLOB, onsets BLOB, tone BLOB);
 CREATE INDEX IF NOT EXISTS samples_name ON samples(name COLLATE NOCASE, status);
 CREATE INDEX IF NOT EXISTS samples_root ON samples(root_id, folder);
 CREATE INDEX IF NOT EXISTS samples_status ON samples(status, version);
@@ -279,7 +291,7 @@ CREATE TABLE IF NOT EXISTS collection_items(collection_id INTEGER NOT NULL REFER
     sample_id INTEGER NOT NULL REFERENCES samples(id) ON DELETE CASCADE, added INTEGER,
     PRIMARY KEY(collection_id, sample_id));
 CREATE VIRTUAL TABLE IF NOT EXISTS samples_fts USING fts5(name, folder, tags, tokenize='unicode61 remove_diacritics 2', prefix='1 2 3');
-PRAGMA user_version=3;
+PRAGMA user_version=4;
 COMMIT;
 )SQL";
     return exec(schema);
@@ -520,6 +532,36 @@ std::vector<std::pair<juce::int64, juce::File>> LibraryDatabase::unhashed(juce::
     return out;
 }
 
+std::vector<std::pair<juce::int64, juce::File>> LibraryDatabase::untoned(juce::int64 afterId, int limit)
+{
+    std::scoped_lock lock(mutex);
+    std::vector<std::pair<juce::int64, juce::File>> out;
+    Stmt s(db, "SELECT s.id, s.volume_id, s.rel_path FROM samples s JOIN sample_data d ON d.id=s.id "
+               "WHERE d.tone IS NULL AND s.status=1 AND s.id>? ORDER BY s.id LIMIT ?");
+    s.bind(1, afterId).bind(2, limit);
+    while (s.step())
+        out.emplace_back(s.i64(0), resolve(s.i64(1), s.text(2)));
+    return out;
+}
+
+void LibraryDatabase::setTones(const std::vector<std::pair<juce::int64, std::array<std::uint8_t, 256>>>& tones)
+{
+    if (tones.empty())
+        return;
+    std::scoped_lock lock(mutex);
+    transaction([&] {
+        Stmt s(db, "UPDATE sample_data SET tone=? WHERE id=?");
+        for (const auto& [id, t] : tones)
+        {
+            s.bindBlob(1, t.data(), static_cast<int>(t.size())); // all zero for a file that can't be read now
+            s.bind(2, id);
+            s.run();
+            s.reset();
+        }
+    });
+    bump();
+}
+
 void LibraryDatabase::setHashes(const std::vector<std::pair<juce::int64, juce::String>>& hashes)
 {
     if (hashes.empty())
@@ -569,7 +611,7 @@ void LibraryDatabase::storeAnalyses(const std::vector<AnalysisResult>& results)
         hint_bpm=?, hint_key=?, bpm_disagrees=?, key_disagrees=?,
         fit_num=CASE WHEN pinned_key>=0 THEN fit_num ELSE ? END, fit_minor=CASE WHEN pinned_key>=0 THEN fit_minor ELSE ? END
         WHERE id=?)SQL");
-    Stmt blobs(db, "INSERT OR REPLACE INTO sample_data(id, overview, features, onsets) VALUES(?,?,?,?)");
+    Stmt blobs(db, "INSERT OR REPLACE INTO sample_data(id, overview, features, onsets, tone) VALUES(?,?,?,?,?)");
     for (const auto& r : results)
     {
         const auto& i = r.info;
@@ -605,6 +647,7 @@ void LibraryDatabase::storeAnalyses(const std::vector<AnalysisResult>& results)
         blobs.bindBlob(2, i.overview.data(), static_cast<int>(i.overview.size()));
         blobs.bindBlob(3, i.features.data(), static_cast<int>(i.features.size() * sizeof(float)));
         blobs.bindBlob(4, onsets.data(), static_cast<int>(onsets.size() * sizeof(float)));
+        blobs.bindBlob(5, i.tone.data(), static_cast<int>(i.tone.size()));
         blobs.run();
         blobs.reset();
         setAutoTags(r.id, i.hints.tags);
@@ -1095,16 +1138,18 @@ std::optional<SampleDetail> LibraryDatabase::detail(juce::int64 id)
     return d;
 }
 
-std::array<std::uint8_t, 256> LibraryDatabase::overview(juce::int64 id)
+Wave LibraryDatabase::wave(juce::int64 id)
 {
     std::scoped_lock lock(mutex);
-    std::array<std::uint8_t, 256> out {};
-    Stmt s(db, "SELECT overview FROM sample_data WHERE id=?");
+    Wave out;
+    Stmt s(db, "SELECT overview, tone FROM sample_data WHERE id=?");
     s.bind(1, id);
     if (s.step())
     {
         const auto b = s.blob(0);
-        std::memcpy(out.data(), b.getData(), std::min(b.getSize(), out.size()));
+        std::memcpy(out.overview.data(), b.getData(), std::min(b.getSize(), out.overview.size()));
+        const auto t = s.blob(1);
+        std::memcpy(out.tone.data(), t.getData(), std::min(t.getSize(), out.tone.size()));
     }
     return out;
 }

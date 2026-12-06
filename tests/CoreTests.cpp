@@ -108,6 +108,13 @@ TEST("library: scan, analyse and list a watched folder")
             nz += v > 0 ? 1 : 0;
         CHECK(nz > 100);
     }
+    // ...and the waveform its colour.
+    const auto w = lib.db.wave(drums.id);
+    int coloured = 0;
+    for (auto v : w.tone)
+        coloured += v > 0 ? 1 : 0;
+    CHECK(coloured > 100);
+    CHECK(w.overview == d->overview);
     scanner.stop();
 }
 

@@ -185,6 +185,28 @@ void Scanner::scanLoop()
                 }
                 db.setHashes(hashes);
             }
+            // The waveform's colour for samples analysed before it had one (a library from before schema v4).
+            {
+                juce::AudioFormatManager formats;
+                formats.registerBasicFormats();
+                after = 0;
+                for (auto batch = db.untoned(after, 50); ! batch.empty() && ! stopFlag; batch = db.untoned(after, 50))
+                {
+                    std::vector<std::pair<juce::int64, std::array<std::uint8_t, 256>>> tones;
+                    for (const auto& [id, file] : batch)
+                    {
+                        after = id;
+                        if (stopFlag)
+                            break;
+                        if (file == juce::File() || ! file.existsAsFile())
+                            continue; // offline: next scan
+                        const auto decoded = nuvo::analysis::decodeSample(formats, file, nuvo::analysis::AnalysisOptions {}.maxSeconds);
+                        tones.emplace_back(id, decoded.ok ? nuvo::analysis::makeTone(decoded.audio, decoded.sampleRate)
+                                                          : std::array<std::uint8_t, 256> {});
+                    }
+                    db.setTones(tones);
+                }
+            }
             {
                 std::scoped_lock lock(folderMutex);
                 currentFolder.clear();

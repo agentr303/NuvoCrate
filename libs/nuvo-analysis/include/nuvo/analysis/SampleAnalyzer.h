@@ -88,6 +88,7 @@ struct SampleInfo
     std::vector<double> onsetsSeconds;      // hits, for slicing
     std::array<float, 32> features {};      // see SampleFeatures in SampleAnalyzer.cpp
     std::array<std::uint8_t, 256> overview {}; // peak per 1/256 of the sample, 0..255 (sqrt scale)
+    std::array<std::uint8_t, 256> tone {};     // where the sound sits, low to high, per 1/256: see makeTone
 
     // The file name's readings, and whether they disagree with the analysis (the browser's "≠").
     SampleHints hints;
@@ -106,6 +107,11 @@ struct AnalysisOptions
 };
 
 // The whole pipeline on decoded audio. `fileName` and `folders` feed the hints (may be empty).
+// The waveform's colour: for each 1/256 of the sample, where its sound sits from low to high, as 1..255 (the
+// magnitude-weighted centre of its spectrum on a log-frequency scale from 40 Hz to 12 kHz); 0 where it is silent.
+std::array<std::uint8_t, 256> makeTone(const std::vector<float>& mono, double sampleRate);
+std::array<std::uint8_t, 256> makeTone(const juce::AudioBuffer<float>& audio, double sampleRate);
+
 SampleInfo analyseSample(const juce::AudioBuffer<float>& audio, double sampleRate, const juce::String& fileName,
                          const juce::String& folders = {}, const EmbeddedMetadata& meta = {}, const AnalysisOptions& options = {});
 
