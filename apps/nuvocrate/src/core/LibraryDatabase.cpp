@@ -12,7 +12,7 @@ namespace nuvocrate
 {
 namespace
 {
-constexpr int schemaVersion = 4;
+constexpr int schemaVersion = 5;
 
 // RAII statement.
 class Stmt
@@ -246,9 +246,17 @@ COMMIT;
         version = 3;
     }
     if (version == 3)
+    {
         // v4: the waveform's colour (where the sound sits, low to high). The scanner fills it in for samples already
         // analysed.
-        return exec("BEGIN; ALTER TABLE sample_data ADD COLUMN tone BLOB; PRAGMA user_version=4; COMMIT;");
+        if (! exec("BEGIN; ALTER TABLE sample_data ADD COLUMN tone BLOB; PRAGMA user_version=4; COMMIT;"))
+            return false;
+        version = 4;
+    }
+    if (version == 4)
+        // v5: a one-shot's two notes, when it is two (analysis version 5 fills them in).
+        return exec("BEGIN; ALTER TABLE samples ADD COLUMN lower_midi REAL DEFAULT -1; ALTER TABLE samples ADD COLUMN upper_midi REAL DEFAULT -1;"
+                    " PRAGMA user_version=5; COMMIT;");
     const char* schema = R"SQL(
 BEGIN;
 CREATE TABLE IF NOT EXISTS volumes(id INTEGER PRIMARY KEY, serial INTEGER UNIQUE NOT NULL, label TEXT, last_root TEXT);
@@ -266,6 +274,7 @@ CREATE TABLE IF NOT EXISTS samples(
     bpm REAL DEFAULT 0, bpm_conf REAL, bpm_source TEXT, bars REAL DEFAULT 0, beat_one REAL DEFAULT 0,
     key INTEGER DEFAULT -1, key_name TEXT, camelot TEXT, key_conf REAL, key_source TEXT, tuning REAL,
     root_midi REAL DEFAULT -1, root_pc INTEGER DEFAULT -1, chord INTEGER DEFAULT -1, root_conf REAL,
+    lower_midi REAL DEFAULT -1, upper_midi REAL DEFAULT -1,
     energy REAL DEFAULT 0,
     hint_bpm REAL DEFAULT 0, hint_key INTEGER DEFAULT -1, bpm_disagrees INTEGER DEFAULT 0, key_disagrees INTEGER DEFAULT 0,
     pinned_bpm REAL DEFAULT 0, pinned_key INTEGER DEFAULT -1,
@@ -291,7 +300,7 @@ CREATE TABLE IF NOT EXISTS collection_items(collection_id INTEGER NOT NULL REFER
     sample_id INTEGER NOT NULL REFERENCES samples(id) ON DELETE CASCADE, added INTEGER,
     PRIMARY KEY(collection_id, sample_id));
 CREATE VIRTUAL TABLE IF NOT EXISTS samples_fts USING fts5(name, folder, tags, tokenize='unicode61 remove_diacritics 2', prefix='1 2 3');
-PRAGMA user_version=4;
+PRAGMA user_version=5;
 COMMIT;
 )SQL";
     return exec(schema);
@@ -385,7 +394,7 @@ juce::int64 LibraryDatabase::addRoot(const juce::File& folder)
     }
     Stmt q(db, "SELECT id FROM roots WHERE volume_id=? AND rel_path=?");
     q.bind(1, loc->volumeId).bind(2, loc->relPath);
-    bump();
+    bumpStructure();
     return q.step() ? q.i64(0) : 0;
 }
 
@@ -400,7 +409,7 @@ void LibraryDatabase::removeRoot(juce::int64 id)
         Stmt r(db, "DELETE FROM roots WHERE id=?");
         r.bind(1, id).run();
     });
-    bump();
+    bumpStructure();
 }
 
 std::vector<Root> LibraryDatabase::roots()
@@ -432,12 +441,11 @@ std::optional<Root> LibraryDatabase::root(juce::int64 id)
     return {};
 }
 
-std::vector<std::pair<juce::String, int>> LibraryDatabase::topFolders(juce::int64 rootId)
+std::vector<std::pair<juce::String, int>> LibraryDatabase::folderCounts(juce::int64 rootId)
 {
     std::scoped_lock lock(mutex);
     std::vector<std::pair<juce::String, int>> out;
-    Stmt s(db, "SELECT CASE WHEN instr(folder,'/')>0 THEN substr(folder,1,instr(folder,'/')-1) ELSE folder END f, count(*) "
-               "FROM samples WHERE root_id=? AND status<>3 AND folder<>'' GROUP BY f ORDER BY f COLLATE NOCASE");
+    Stmt s(db, "SELECT folder, count(*) FROM samples WHERE root_id=? AND status<>3 GROUP BY folder");
     s.bind(1, rootId);
     while (s.step())
         out.emplace_back(s.text(0), s.i32(1));
@@ -480,7 +488,7 @@ juce::int64 LibraryDatabase::upsertFile(juce::int64 rootId, const Location& loc,
         id = sqlite3_last_insert_rowid(db);
         refreshFts(id);
     }
-    bump();
+    bumpStructure();
     return id;
 }
 
@@ -495,7 +503,7 @@ void LibraryDatabase::markMissing(const std::vector<juce::int64>& ids)
             s.run();
         }
     });
-    bump();
+    bumpStructure();
 }
 
 void LibraryDatabase::markPresent(const std::vector<juce::int64>& ids)
@@ -510,7 +518,7 @@ void LibraryDatabase::markPresent(const std::vector<juce::int64>& ids)
             s.run();
         }
     });
-    bump();
+    bumpStructure();
 }
 
 std::multimap<juce::int64, LibraryDatabase::MissingFile> LibraryDatabase::missingBySize()
@@ -586,7 +594,7 @@ bool LibraryDatabase::relocate(juce::int64 oldId, juce::int64 newId)
         ok = u.bind(1, volumeId).bind(2, relPath).bind(3, rootId).bind(4, folder).bind(5, name).bind(6, size).bind(7, mtime).bind(8, oldId).run();
         refreshFts(oldId);
     });
-    bump();
+    bumpStructure();
     return ok;
 }
 
@@ -684,7 +692,7 @@ void LibraryDatabase::storeAnalyses(const std::vector<AnalysisResult>& results)
         version=?, status=?, error=?, format=?, rate=?, channels=?, duration=?, hash=?,
         type=?, kind=?, perc=?, bpm=?, bpm_conf=?, bpm_source=?, bars=?, beat_one=?,
         key=?, key_name=?, camelot=?, key_conf=?, key_source=?, tuning=?,
-        root_midi=?, root_pc=?, chord=?, root_conf=?, energy=?,
+        root_midi=?, root_pc=?, chord=?, root_conf=?, lower_midi=?, upper_midi=?, energy=?,
         hint_bpm=?, hint_key=?, bpm_disagrees=?, key_disagrees=?,
         fit_num=CASE WHEN pinned_key>=0 THEN fit_num ELSE ? END, fit_minor=CASE WHEN pinned_key>=0 THEN fit_minor ELSE ? END
         WHERE id=?)SQL");
@@ -710,8 +718,9 @@ void LibraryDatabase::storeAnalyses(const std::vector<AnalysisResult>& results)
         s.bind(p++, i.bpm).bind(p++, i.bpmConfidence).bind(p++, i.bpmSource).bind(p++, i.bars).bind(p++, i.beatOneSeconds);
         s.bind(p++, i.key).bind(p++, i.keyName).bind(p++, i.camelot).bind(p++, i.keyConfidence).bind(p++, i.keySource).bind(p++, i.tuningCents);
         s.bind(p++, i.rootMidi).bind(p++, i.rootMidi >= 0.0 ? static_cast<int>(std::lround(i.rootMidi)) % 12 : -1);
-        s.bind(p++, i.chord).bind(p++, i.rootConfidence).bind(p++, i.energyRaw);
-        s.bind(p++, i.hints.bpm).bind(p++, i.hints.key && i.hints.key->explicitMode ? rk::keyIndex(i.hints.key->tonic, i.hints.key->minor) : -1);
+        s.bind(p++, i.chord).bind(p++, i.rootConfidence).bind(p++, i.lowerMidi).bind(p++, i.upperMidi).bind(p++, i.energyRaw);
+        const bool nameKey = i.hints.key && (i.hints.key->explicitMode || i.type == nuvo::analysis::SampleType::oneShot); // a bare note names a one-shot's root
+        s.bind(p++, i.hints.bpm).bind(p++, nameKey ? rk::keyIndex(i.hints.key->tonic, i.hints.key->minor) : -1);
         s.bind(p++, i.bpmDisagrees ? 1 : 0).bind(p++, i.keyDisagrees ? 1 : 0);
         s.bind(p++, fitNum).bind(p++, fitMinor);
         s.bind(p++, r.id);
@@ -810,8 +819,8 @@ static const char* rowColumns =
     "s.id, s.name, s.folder, s.volume_id, s.rel_path, s.status, s.type, s.kind, "
     "CASE WHEN s.pinned_bpm>0 THEN s.pinned_bpm ELSE s.bpm END, s.bars, s.duration, "
     "CASE WHEN s.pinned_key>=0 THEN s.pinned_key ELSE s.key END, s.key_name, s.camelot, s.root_midi, s.chord, s.energy, s.perc, "
-    "s.rating, s.favourite, s.bpm_disagrees, s.key_disagrees, s.hint_bpm, s.hint_key, s.root_id, s.pinned_key, "
-    "(SELECT group_concat(t.name, ', ') FROM sample_tags st JOIN tags t ON t.id=st.tag_id WHERE st.sample_id=s.id)";
+    "s.rating, s.favourite, s.bpm_disagrees, s.key_disagrees, s.hint_bpm, s.hint_key, s.root_id, s.pinned_key, s.root_conf, "
+    "s.lower_midi, s.upper_midi, (SELECT group_concat(t.name, ', ') FROM sample_tags st JOIN tags t ON t.id=st.tag_id WHERE st.sample_id=s.id)";
 
 SampleRow LibraryDatabase::readRow(sqlite3_stmt* raw) const
 {
@@ -850,7 +859,10 @@ SampleRow LibraryDatabase::readRow(sqlite3_stmt* raw) const
         r.keyName = rk::keyLongName(r.key);
         r.camelot = rk::camelotCode(r.key);
     }
-    r.tags = text(26);
+    r.rootConfidence = sqlite3_column_double(raw, 26);
+    r.lowerMidi = sqlite3_column_type(raw, 27) == SQLITE_NULL ? -1.0 : sqlite3_column_double(raw, 27);
+    r.upperMidi = sqlite3_column_type(raw, 28) == SQLITE_NULL ? -1.0 : sqlite3_column_double(raw, 28);
+    r.tags = text(29);
     return r;
 }
 

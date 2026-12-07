@@ -43,13 +43,15 @@ struct SampleRow
     int key = -1;              // rk key index
     juce::String keyName, camelot;
     double rootMidi = -1.0;
+    double rootConfidence = 0.0; // under 0.6: a root to go by, shown as uncertain
+    double lowerMidi = -1.0, upperMidi = -1.0; // a one-shot of two notes: both (the root is one of them)
     int chord = -1;
     double energyRaw = 0.0, percussiveness = 0.0;
     int rating = 0;
     bool favourite = false;
     bool bpmDisagrees = false, keyDisagrees = false;
     double hintBpm = 0.0;
-    int hintKey = -1;
+    int hintKey = -1;          // the name's key; on a one-shot also a bare note (its major index: the pitch class)
     juce::String tags;         // "Bass, Rolling"
     juce::int64 rootId = 0;
 };
@@ -145,8 +147,9 @@ public:
     void removeRoot(juce::int64 id); // forgets its samples too
     std::vector<Root> roots();
     std::optional<Root> root(juce::int64 id);
-    // The first level of folders under a root, with their sample counts ("Drums" 120, "Keys" 40).
-    std::vector<std::pair<juce::String, int>> topFolders(juce::int64 rootId);
+    // Every folder under a root that holds samples, with the samples directly in it ("" for the root itself; not
+    // counting its subfolders'). The sources tree is built from these, to any depth.
+    std::vector<std::pair<juce::String, int>> folderCounts(juce::int64 rootId);
 
     // ---- Scanning ----
     struct Known
@@ -238,6 +241,9 @@ public:
 
     // Change counter: bumped by every write, so views can tell when to re-query.
     [[nodiscard]] juce::int64 changeCount() const { return changes.load(); }
+    // Bumped only when files come, go or move (roots, scans), not by analysis or user data: the folder tree is rebuilt
+    // on this, so a scan's stream of analysis results doesn't rebuild it.
+    [[nodiscard]] juce::int64 structureChangeCount() const { return structureChanges.load(); }
 
     // Plain export of every row (transparency, NUVOCRATE_PLAN.md section 4).
     bool exportJson(const juce::File& file);
@@ -246,6 +252,7 @@ private:
     bool exec(const char* sql);
     bool migrate();
     void bump() { changes.fetch_add(1); }
+    void bumpStructure() { structureChanges.fetch_add(1); changes.fetch_add(1); }
     juce::int64 tagId(const juce::String& tag);
     void setAutoTags(juce::int64 sample, const juce::StringArray& tags);
     void refreshFts(juce::int64 sample);
@@ -258,7 +265,7 @@ private:
     sqlite3* db = nullptr;
     std::map<juce::int64, juce::File> volumeRoots;       // volume id -> current root (mounted only)
     std::map<juce::int64, juce::int64> serialToVolume;
-    std::atomic<juce::int64> changes { 0 };
+    std::atomic<juce::int64> changes { 0 }, structureChanges { 0 };
     std::vector<double> sortedEnergy;
     juce::int64 energyAt = -1;
     struct FeatureCache

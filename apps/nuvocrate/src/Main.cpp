@@ -1,7 +1,10 @@
 // NuvoCrate: a library for your own samples, played in time and in key with your DAW through NuvoCrate Link.
 //
 //   NuvoCrate                     the app
-//   NuvoCrate --snapshot out.png  [--edit]  renders the window, with a generated demo library, to a PNG and quits
+//   NuvoCrate --snapshot out.png  [--edit | --tree] [--select <name start>]  renders the window, with a generated demo
+//                                 library, to a PNG and quits
+//                                 (--tree: a folder three levels down chosen, the sources tree open, wider side columns;
+//                                 --select: the sample shown in the inspector, "Keys_Warm" unless given)
 //                                 (for checking the UI without a screen; uses a temporary data folder and no audio device)
 
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -27,7 +30,7 @@ namespace
 juce::File dataFolder() { return link::appDataFolder(); }
 
 // A small library of generated sounds (snapshot mode only): drum loops, tonal loops and one-shots.
-void writeDemoLibrary(const juce::File& root)
+void writeDemoLibrary(const juce::File& root, bool deep = false)
 {
     const double rate = 44100.0;
     const auto write = [&](const juce::String& rel, juce::AudioBuffer<float> audio) {
@@ -109,6 +112,21 @@ void writeDemoLibrary(const juce::File& root)
     write("Bass/Bass_Pluck_A1.wav", shot(33.0, 0.5));
     write("Synth/Lead_Pluck_E3.wav", shot(52.0, 0.4));
     write("Synth/Lead_Glass_G4.wav", shot(67.0, 0.6));
+    {
+        auto power = shot(45.0, 0.8); // A2 + D3: a fourth, named for its upper note
+        const auto upper = shot(50.0, 0.8);
+        for (int c = 0; c < 2; ++c)
+            power.addFrom(c, 0, upper, c, 0, power.getNumSamples());
+        power.applyGain(0.5f);
+        write("Synth/Stab_Power_D.wav", power);
+    }
+    if (deep)
+    {
+        write("Drums/Loops/Live/Brushes/Brush_Groove_96bpm_2bars.wav", drums(96.0, 2, 31));
+        write("Drums/Loops/Live/Brushes/Brush_Swing_104bpm_2bars.wav", drums(104.0, 2, 32));
+        write("Drums/Loops/Live/Sticks/Sticks_Funk_100bpm_2bars.wav", drums(100.0, 2, 33));
+        write("Drums/Loops/Electronic/Electro_Break_128bpm_2bars.wav", drums(128.0, 2, 34));
+    }
 }
 } // namespace
 
@@ -124,7 +142,9 @@ public:
         const auto args = juce::StringArray::fromTokens(commandLine, true);
         if (const int i = args.indexOf("--snapshot"); i >= 0 && i + 1 < args.size())
         {
-            snapshot(juce::File::getCurrentWorkingDirectory().getChildFile(args[i + 1].unquoted()), args.contains("--edit"));
+            const int sel = args.indexOf("--select");
+            snapshot(juce::File::getCurrentWorkingDirectory().getChildFile(args[i + 1].unquoted()), args.contains("--edit"), args.contains("--tree"),
+                     sel >= 0 && sel + 1 < args.size() ? args[sel + 1].unquoted() : juce::String("Keys_Warm"));
             quit();
             return;
         }
@@ -178,12 +198,12 @@ private:
         void closeButtonPressed() override { JUCEApplication::getInstance()->systemRequestedQuit(); }
     };
 
-    void snapshot(const juce::File& out, bool editView)
+    void snapshot(const juce::File& out, bool editView, bool tree, const juce::String& selected)
     {
         juce::TemporaryFile temp("nuvocrate-snapshot");
         const auto folder = temp.getFile();
         const auto samples = folder.getChildFile("Samples");
-        writeDemoLibrary(samples);
+        writeDemoLibrary(samples, tree);
         {
             AppCore::Options o;
             o.dataFolder = folder;
@@ -195,6 +215,11 @@ private:
             c.scanner.waitUntilIdle(120000);
             c.session.settings().key = 9 + 12; // A minor
             c.session.settings().bpm = 124.0;
+            if (tree)
+            {
+                c.session.settings().sourcesWidth = 330;
+                c.session.settings().inspectorWidth = 340;
+            }
             c.session.settingsChanged();
             const auto coll = c.db.createCollection("Night set", theme::slotC.getARGB());
             Filter all;
@@ -221,7 +246,7 @@ private:
                 b.requery();
                 for (const auto& r : c.db.rows(c.db.queryIds(b.filter)))
                 {
-                    if (r.name.startsWith("Keys_Warm"))
+                    if (r.name.startsWith(selected))
                     {
                         b.results.selectId(r.id);
                         b.selectionChanged(r, false);
@@ -233,6 +258,13 @@ private:
                     if (r.name.startsWith("Bass_Reese"))
                         c.toLayer(2, r);
                 }
+                if (tree)
+                    if (const auto roots = c.db.roots(); ! roots.empty())
+                    {
+                        b.selectSource(Filter::Source::folder, roots[0].id, "Drums/Loops/Live");
+                        b.sources.revealCurrent();
+                        b.sources.refresh();
+                    }
                 c.session.update();
                 main.setView(editView ? 1 : 0);
                 // Let the loaders and timers run a little.

@@ -301,6 +301,40 @@ Built and tested on Windows (Visual Studio 2026, JUCE 9.0.1). Everything below h
   DRAG, which keeps the file's level. One-shots skip the silence before their first sound (40 dB below the peak, 1 ms
   preroll and fade in), in the DRAG render too. Loops keep their start, on the bar. Both are measured when a sample
   loads (`nuvo/analysis/Loudness.h`), so nothing is stored and older libraries need no re-analysis.
+- **Keys (2026-12-07, analysis version 3):** a key the file name states with its mode ("Gm", "F#min", "8A") is the
+  sample's key (source "file name"), as the pack labelled it; a bare note letter is not used. For the rest, major or
+  minor is decided on the engine's tonic by the minor 3rd and 6th against the major ones, less the leak of the tonic's
+  and the 4th's 5th harmonics (the engine, built for songs, read lone minor bass lines and arps as major). Measured with
+  `nuvocrate_cli --benchmark` (detector only, name keys off) on 1,733 name-labelled samples from the owner's packs:
+  exact 242 -> 635, MIREX 25.9 % -> 48.2 %, minor read as major 439 -> 48; on 576 synthetic loops of known key, majors
+  206 -> 208 and minors 104 -> 124 of 288. The tonic itself is still the engine's (about half right on these loops:
+  fragments often don't show the song's key). Libraries re-analyse once on the version change.
+- **One-shot pitch (2026-12-07, analysis version 4):** NuvoCrate's own tracker (`OneShotPitch.h`) replaces the shared
+  engine's YIN root, whose range stopped at 40 Hz (a D#1 sub read E1). YIN through the FFT with windows for 25 Hz,
+  then a second pass sized to the note found (a short kick or a glide is followed to its end); frames that hold one
+  pitch are grouped and the strongest group is the note; the spectrum then checks it. A period whose harmonics 1-3
+  are empty is several notes' common period (a chord), and its harmonics' share of the energy, how much of the sound
+  it covers, how much it dominates, and a tuning near a quarter tone set the confidence. In the analysis: a sure pitch
+  (>= 0.6) is the root, flagged against a note in the name; else the name's note (a bare letter counts here); else
+  an uncertain pitch; else a chord, only when the sound is periodic (no chords read from noise), and sure only when
+  the chord's root is also the notes' common period. Roots under 0.6 show as "~C2", dimmed. One hit is no longer a
+  loop (a 1.5 s 808 fits "1 bar at 160 BPM"). `nuvocrate_cli --pitch-bench`: on 308 synthetic one-shots (subs and
+  808s from A#0, kicks, saws, squares, plucks, piano-like, supersaws, missing fundamentals, chords, noise) the tracker
+  is never wrong (the old root finder: 21 wrong, 20 of them sure), within 1 cent on average; the full analysis' 9
+  sure mistakes are minor 7ths read as their relative major's 6th (the same notes). On 893 of the owner's one-shots
+  whose name's note an independent measurement confirms, sure mistakes 78 -> 10 (several of those are kicks and
+  dyads whose label is itself debatable).
+- **Two notes at once (2026-12-07, analysis version 5, schema v5):** before YIN, the tracker looks for two harmonic
+  series a musical interval apart (P5, P4, M3, m3, M6, m6, M10) that hold the body's energy, with the shared period's
+  other harmonics empty (a single note, even without its fundamental, sounds on them). Both notes are kept
+  (`lower_midi`, `upper_midi`; inspector NOTES, column "D3/A" when the root is on top). The root: the note the name
+  gives when it gives one of them (labels of fourths name the lower note 5 times in 12); else the lower for a fifth
+  or a third (sure, 0.75), the upper for a fourth or a sixth (0.5, shown uncertain). On 1,152 synthetic dyads (four
+  timbres, three balances) both notes are read in 966 of the 1,008 that are two notes to the ear, never a wrong pair;
+  no single note of the 308 synthetic one-shots reads as two. On the owner's library: 74 found; of the 50 verified,
+  the right root 39 before -> 43 by the rule -> 49 with the name. A key in a one-shot's name ("Cm", "Ebmaj") no
+  longer disagrees with a note of its tonic chord (a "Cm" vocal sung on G fits its key); a bare letter still names
+  the note.
 - **Schema v2:** waveform, features and onsets live in `sample_data`, out of the rows the browser scans. A v1 → v2
   migration is in `LibraryDatabase::migrate` (no v1 library exists outside tests).
 

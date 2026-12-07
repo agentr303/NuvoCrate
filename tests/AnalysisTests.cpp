@@ -3,9 +3,12 @@
 
 #include "TestSupport.h"
 
+#include <functional>
+
 #include <juce_audio_formats/juce_audio_formats.h>
 
 #include <nuvo/analysis/Loudness.h>
+#include <nuvo/analysis/OneShotPitch.h>
 #include <nuvo/analysis/PlaybackRender.h>
 #include <nuvo/analysis/SampleFile.h>
 #include <nuvo/analysis/rk/KeyTypes.h>
@@ -138,9 +141,11 @@ TEST("key: the file name's key is checked, a relative key is not a disagreement"
 {
     const double rate = 44100.0;
     const auto loop = nctest::tonalLoop(9, true, 120.0, 4, rate); // A minor
-    CHECK(! analyseSample(loop, rate, "Chords_120_Am.wav").keyDisagrees);
-    CHECK(! analyseSample(loop, rate, "Chords_120_Cmaj.wav").keyDisagrees); // relative major
-    CHECK(analyseSample(loop, rate, "Chords_120_F#m.wav").keyDisagrees);
+    AnalysisOptions audioOnly; // the name's key not used: only checked against the audio
+    audioOnly.useNameKey = false;
+    CHECK(! analyseSample(loop, rate, "Chords_120_Am.wav", {}, {}, audioOnly).keyDisagrees);
+    CHECK(! analyseSample(loop, rate, "Chords_120_Cmaj.wav", {}, {}, audioOnly).keyDisagrees); // relative major
+    CHECK(analyseSample(loop, rate, "Chords_120_F#m.wav", {}, {}, audioOnly).keyDisagrees);
 }
 
 // ---- One-shot root ---------------------------------------------------------------------------------------------------
@@ -165,6 +170,208 @@ TEST("one-shot root: noise has none")
     const auto info = analyseSample(nctest::noiseHit(0.4, rate), rate, "Clap_02.wav");
     CHECK(info.rootMidi < 0.0);
     CHECK(info.kind == SampleKind::drums);
+}
+
+// ---- One-shot pitch (OneShotPitch.h) ---------------------------------------------------------------------------------
+namespace
+{
+// A tone whose frequency (Hz, per sample) and partial amplitudes are given; a 2 ms attack, an exponential decay.
+juce::AudioBuffer<float> sweptTone(double seconds, double rate, const std::function<double(double)>& hz, std::vector<double> partials,
+                                   double decay)
+{
+    juce::AudioBuffer<float> b(1, static_cast<int>(seconds * rate));
+    double phase = 0.0;
+    for (int i = 0; i < b.getNumSamples(); ++i)
+    {
+        const double t = i / rate;
+        phase += 2.0 * juce::MathConstants<double>::pi * hz(t) / rate;
+        double v = 0.0;
+        for (std::size_t h = 0; h < partials.size(); ++h)
+            v += partials[h] * std::sin(static_cast<double>(h + 1) * phase);
+        b.setSample(0, i, static_cast<float>(0.7 * v * std::min(1.0, t / 0.002) * std::exp(-t * decay)));
+    }
+    return b;
+}
+double hzOf(double midi) { return 440.0 * std::pow(2.0, (midi - 69.0) / 12.0); }
+} // namespace
+
+TEST("pitch: YIN's difference dips to zero at a sine's period")
+{
+    const double rate = 48000.0;
+    std::vector<float> x(4000);
+    for (std::size_t i = 0; i < x.size(); ++i)
+        x[i] = static_cast<float>(std::sin(2.0 * juce::MathConstants<double>::pi * 480.0 * static_cast<double>(i) / rate)); // period 100
+    const auto d = yinDifference(x.data(), 2000, 300);
+    CHECK(d[0] == 1.0);
+    CHECK(d[100] < 0.001 && d[200] < 0.001);
+    CHECK(d[50] > 1.0); // half a period: the sine against its inverse
+}
+
+TEST("pitch: sub-basses and 808s below 40 Hz read in their own octave, to a few cents")
+{
+    for (double rate : { 44100.0, 48000.0 })
+        for (double midi : { 22.3, 24.0, 26.6, 28.0, 31.0 - 0.3, 35.0 }) // A#0 + 30 ct (29.6 Hz) .. B1
+        {
+            const auto sine = sweptTone(1.5, rate, [&](double) { return hzOf(midi); }, { 1.0 }, 1.5);
+            const auto p = trackOneShotPitch(sine, rate);
+            CHECK_MSG(std::abs(p.midi - midi) < 0.05 && p.confidence >= 0.6,
+                      "sine " + juce::String(midi, 2) + " read " + juce::String(p.midi, 2) + " at " + juce::String(p.confidence, 2));
+            // An 808: an octave's drop in its first 50 ms, then the note; distorted.
+            auto eight = sweptTone(1.5, rate, [&](double t) { return hzOf(midi) * (1.0 + std::exp(-t / 0.03)); }, { 1.0 }, 1.5);
+            for (int i = 0; i < eight.getNumSamples(); ++i)
+                eight.setSample(0, i, std::tanh(3.0f * eight.getSample(0, i)));
+            const auto q = trackOneShotPitch(eight, rate);
+            CHECK_MSG(std::abs(q.midi - midi) < 0.1 && q.confidence >= 0.6,
+                      "808 " + juce::String(midi, 2) + " read " + juce::String(q.midi, 2) + " at " + juce::String(q.confidence, 2));
+        }
+}
+
+TEST("pitch: a short kick reads its tone, past the click and the sweep")
+{
+    const double rate = 44100.0;
+    for (double midi : { 28.0, 31.0, 34.0, 38.0 })
+    {
+        auto kick = sweptTone(0.35, rate, [&](double t) { return hzOf(midi) + 180.0 * std::exp(-t / 0.012); }, { 1.0 }, 4.0);
+        juce::Random random(7);
+        for (int i = 0; i < 200; ++i) // a click
+            kick.addSample(0, i, 0.3f * (random.nextFloat() * 2.0f - 1.0f));
+        const auto p = trackOneShotPitch(kick, rate);
+        CHECK_MSG(std::abs(p.midi - midi) < 0.3, "kick " + juce::String(midi, 2) + " read " + juce::String(p.midi, 2));
+    }
+}
+
+TEST("pitch: a missing fundamental, a bright saw and a high lead read their note, not an octave off")
+{
+    const double rate = 48000.0;
+    for (double midi : { 36.0, 45.0, 57.0, 69.0 })
+    {
+        const auto missing = sweptTone(1.0, rate, [&](double) { return hzOf(midi); }, { 0.0, 0.5, 0.33, 0.25, 0.2, 0.17 }, 2.0);
+        const auto p = trackOneShotPitch(missing, rate);
+        CHECK_MSG(std::abs(p.midi - midi) < 0.1, "missing fundamental " + juce::String(midi) + " read " + juce::String(p.midi, 2));
+        std::vector<double> saw;
+        for (int h = 1; h <= 20; ++h)
+            saw.push_back(hzOf(midi) * h < 0.45 * rate ? 1.0 / h : 0.0);
+        const auto q = trackOneShotPitch(sweptTone(1.0, rate, [&](double) { return hzOf(midi); }, saw, 2.0), rate);
+        CHECK_MSG(std::abs(q.midi - midi) < 0.1, "saw " + juce::String(midi) + " read " + juce::String(q.midi, 2));
+    }
+    const auto lead = trackOneShotPitch(sweptTone(0.8, rate, [](double) { return hzOf(88.0); }, { 1.0, 0.3 }, 3.0), rate); // E6
+    CHECK(std::abs(lead.midi - 88.0) < 0.1);
+}
+
+TEST("pitch: a chord is several notes, not one; noise has no pitch")
+{
+    const double rate = 44100.0;
+    for (int root = 0; root < 12; root += 3)
+        for (bool minor : { false, true })
+        {
+            juce::AudioBuffer<float> chord(1, static_cast<int>(0.8 * rate));
+            chord.clear();
+            for (int iv : { 0, minor ? 3 : 4, 7 })
+            {
+                const auto note = sweptTone(0.8, rate, [&](double) { return hzOf(48.0 + root + iv); }, { 1.0, 0.5, 0.33, 0.25, 0.2 }, 3.0);
+                chord.addFrom(0, 0, note, 0, 0, chord.getNumSamples(), 0.33f);
+            }
+            const auto p = trackOneShotPitch(chord, rate);
+            CHECK_MSG(p.midi < 0.0, "chord on " + juce::String(root) + (minor ? "m" : "") + " read as the note " + juce::String(p.midi, 2));
+        }
+    for (unsigned seed : { 1u, 2u, 3u, 4u })
+        CHECK(trackOneShotPitch(nctest::noiseHit(0.5, rate, seed), rate).midi < 0.0);
+}
+
+TEST("pitch: a note tuned a quarter tone off is read, but not as sure")
+{
+    const double rate = 48000.0;
+    const auto between = trackOneShotPitch(sweptTone(1.0, rate, [](double) { return hzOf(45.48); }, { 1.0, 0.5 }, 2.0), rate);
+    const auto on = trackOneShotPitch(sweptTone(1.0, rate, [](double) { return hzOf(45.0); }, { 1.0, 0.5 }, 2.0), rate);
+    CHECK(std::abs(between.midi - 45.48) < 0.05);
+    CHECK(between.confidence < 0.6 && on.confidence >= 0.9);
+}
+
+TEST("one-shot root: a lone 1.5 s 808 is a one-shot (one hit is no rhythm); the name's note, and disagreements")
+{
+    const double rate = 44100.0;
+    auto eight = sweptTone(1.5, rate, [](double t) { return hzOf(31.0) * (1.0 + std::exp(-t / 0.03)); }, { 1.0 }, 1.2);
+    auto info = analyseSample(eight, rate, "808_04.wav");
+    CHECK(info.type == SampleType::oneShot);
+    CHECK_MSG(std::abs(info.rootMidi - 31.0) < 0.1 && info.keySource == "pitch", "read " + juce::String(info.rootMidi, 2));
+    // The audio is sure, the name says another note: the audio's note, flagged.
+    info = analyseSample(eight, rate, "808_04_C.wav");
+    CHECK(std::abs(info.rootMidi - 31.0) < 0.1 && info.keyDisagrees);
+    info = analyseSample(eight, rate, "808_04_G.wav");
+    CHECK(! info.keyDisagrees);
+    // A chord stab named for its note: the name's note, in the octave the sound sits in.
+    juce::AudioBuffer<float> chord(1, static_cast<int>(0.8 * rate));
+    chord.clear();
+    for (int iv : { 0, 3, 7 })
+        chord.addFrom(0, 0, sweptTone(0.8, rate, [&](double) { return hzOf(50.0 + iv); }, { 1.0, 0.5, 0.33 }, 3.0), 0, 0, chord.getNumSamples(), 0.33f);
+    info = analyseSample(chord, rate, "Stab_D.wav");
+    CHECK_MSG(info.keySource == "file name" && ((static_cast<int>(std::lround(info.rootMidi)) % 12) == 2), info.keySource + " " + juce::String(info.rootMidi));
+}
+
+namespace
+{
+juce::AudioBuffer<float> twoNotes(double lower, double upper, double rate, std::vector<double> partials = { 1.0, 0.5, 0.33, 0.25, 0.2, 0.17 })
+{
+    juce::AudioBuffer<float> b(1, static_cast<int>(1.0 * rate));
+    b.clear();
+    for (double m : { lower, upper })
+        b.addFrom(0, 0, sweptTone(1.0, rate, [m](double) { return hzOf(m); }, partials, 2.0), 0, 0, b.getNumSamples(), 0.5f);
+    return b;
+}
+} // namespace
+
+TEST("pitch: two notes at once are both read; a fifth's or a third's root is the lower, a fourth's or a sixth's the upper")
+{
+    for (double rate : { 44100.0, 48000.0 })
+    {
+        struct Case
+        {
+            double lower, upper;
+            bool upperRoot;
+        };
+        for (const auto& c : { Case { 45, 52, false }, Case { 33, 40, false }, Case { 40, 45, true }, Case { 57, 62, true }, Case { 48, 52, false },
+                               Case { 50, 53, false }, Case { 43, 52, true }, Case { 52, 60, true }, Case { 36, 52, false } })
+        {
+            const auto p = trackOneShotPitch(twoNotes(c.lower, c.upper, rate), rate);
+            const juce::String what = juce::String(c.lower) + " + " + juce::String(c.upper) + " read " + juce::String(p.lower, 2) + " + " + juce::String(p.upper, 2)
+                                      + ", root " + juce::String(p.midi, 2);
+            CHECK_MSG(std::abs(p.lower - c.lower) < 0.1 && std::abs(p.upper - c.upper) < 0.2, what);
+            CHECK_MSG(std::abs(p.midi - (c.upperRoot ? p.upper : p.lower)) < 0.01 && p.confidence == (c.upperRoot ? 0.5 : 0.75), what);
+        }
+    }
+    // One note is never two: a saw, a square (odd harmonics only), a missing fundamental, a sine.
+    const double rate = 48000.0;
+    for (double midi : { 33.0, 45.0, 57.0, 69.0 })
+        for (const auto& partials : { std::vector<double> { 1.0, 0.5, 0.33, 0.25, 0.2, 0.17, 0.14, 0.12 }, std::vector<double> { 1.0, 0.0, 0.33, 0.0, 0.2, 0.0, 0.14 },
+                                      std::vector<double> { 0.0, 0.5, 0.33, 0.25, 0.2, 0.17 }, std::vector<double> { 1.0 } })
+        {
+            const auto p = trackOneShotPitch(sweptTone(1.0, rate, [&](double) { return hzOf(midi); }, partials, 2.0), rate);
+            CHECK_MSG(p.lower < 0.0, "one note " + juce::String(midi) + " read as two");
+        }
+}
+
+TEST("one-shot root: of two notes, the one the name gives; a key's chord note is no disagreement")
+{
+    const double rate = 44100.0;
+    const auto fourth = twoNotes(45.0, 50.0, rate); // A2 + D3
+    auto info = analyseSample(fourth, rate, "Stab_A.wav");
+    CHECK_MSG(std::abs(info.rootMidi - 45.0) < 0.1 && info.rootConfidence >= 0.8 && ! info.keyDisagrees, "root " + juce::String(info.rootMidi, 2));
+    CHECK(std::abs(info.lowerMidi - 45.0) < 0.1 && std::abs(info.upperMidi - 50.0) < 0.2);
+    info = analyseSample(fourth, rate, "Stab_D.wav");
+    CHECK(std::abs(info.rootMidi - 50.0) < 0.2 && ! info.keyDisagrees);
+    info = analyseSample(fourth, rate, "Stab.wav");
+    CHECK(std::abs(info.rootMidi - 50.0) < 0.2 && info.rootConfidence < 0.6); // the upper, by the rule, not sure
+    const auto fifth = twoNotes(45.0, 52.0, rate); // A2 + E3
+    info = analyseSample(fifth, rate, "Power_C.wav");
+    CHECK(std::abs(info.rootMidi - 45.0) < 0.1 && info.keyDisagrees); // the name gives neither note
+    info = analyseSample(fifth, rate, "Power_E.wav");
+    CHECK(std::abs(info.rootMidi - 52.0) < 0.2 && ! info.keyDisagrees);
+    // A single G named for its song's key: G is C minor's fifth, so it fits; a bare "C" names the note, and it is not.
+    auto eight = sweptTone(1.5, rate, [](double t) { return hzOf(31.0) * (1.0 + std::exp(-t / 0.03)); }, { 1.0 }, 1.2);
+    CHECK(! analyseSample(eight, rate, "808_Cm.wav").keyDisagrees);
+    CHECK(! analyseSample(eight, rate, "808_Ebmaj.wav").keyDisagrees);
+    CHECK(analyseSample(eight, rate, "808_C.wav").keyDisagrees);
+    CHECK(analyseSample(eight, rate, "808_Dm.wav").keyDisagrees);
 }
 
 // ---- Metadata --------------------------------------------------------------------------------------------------------
@@ -535,4 +742,52 @@ TEST("loudness: a one-shot's first sound")
     juce::AudioBuffer<float> silent(2, 1000);
     silent.clear();
     CHECK(firstSoundSample(silent, rate) == 0);
+}
+
+// ---- Key: major or minor on lone lines, and the file name's key ------------------------------------------------------
+namespace
+{
+// A saw-like arp of the tonic triad (eighths) over a held root in the bass: no other chord to go by.
+juce::AudioBuffer<float> triadArp(int tonic, bool minor, double rate)
+{
+    const double beat = 0.5 * rate; // 120 BPM
+    juce::AudioBuffer<float> b(2, static_cast<int>(16 * beat));
+    b.clear();
+    const int notes[4] = { 0, minor ? 3 : 4, 7, 12 };
+    for (int k = 0; k < 32; ++k)
+        nctest::addTone(b, rate, 60 + tonic + notes[k % 4], static_cast<int>(k * beat / 2), static_cast<int>(beat / 2), 0.15f, 4.0);
+    for (int bar = 0; bar < 4; ++bar)
+        nctest::addTone(b, rate, 36 + tonic, static_cast<int>(bar * 4 * beat), static_cast<int>(4 * beat), 0.3f, 0.3);
+    return b;
+}
+} // namespace
+
+TEST("key: a lone minor arp over its root reads minor (the harmonics' major 3rd doesn't decide it); a major one major")
+{
+    const double rate = 44100.0;
+    for (int tonic : { 0, 2, 5, 7, 9, 10 })
+        for (bool minor : { true, false })
+        {
+            const auto info = analyseSample(triadArp(tonic, minor, rate), rate, "arp.wav", {}, {}, {});
+            const int want = rk::keyIndex(tonic, minor);
+            CHECK_MSG(info.key == want, rk::keyLongName(want) + " read as " + info.keyName);
+        }
+}
+
+TEST("key: a key the file name states is the key; the detector alone is scored when asked")
+{
+    const double rate = 44100.0;
+    const auto audio = nctest::tonalLoop(9, true, 120.0, 2, rate); // A minor
+    // A pack label that disagrees with the audio wins, and there is nothing left to flag.
+    auto info = analyseSample(audio, rate, "Synth_Loop_120_Gm.wav", {}, {}, {});
+    CHECK(info.key == rk::keyIndex(7, true) && info.keySource == "file name" && ! info.keyDisagrees);
+    CHECK(info.camelot == "6A" && info.keyName == "G minor");
+    // A bare note letter is not a key (it may be a take or a variation).
+    info = analyseSample(audio, rate, "Synth_Loop_120_G.wav", {}, {}, {});
+    CHECK(info.keySource != "file name" && info.key == rk::keyIndex(9, true));
+    // useNameKey off: the audio's reading, flagged against the name.
+    AnalysisOptions blind;
+    blind.useNameKey = false;
+    info = analyseSample(audio, rate, "Synth_Loop_120_Gm.wav", {}, {}, blind);
+    CHECK(info.key == rk::keyIndex(9, true) && info.keyDisagrees);
 }

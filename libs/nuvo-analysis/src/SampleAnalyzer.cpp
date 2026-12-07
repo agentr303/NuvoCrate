@@ -7,9 +7,9 @@
 
 #include <nuvo/analysis/BpmDetector.h>
 #include <nuvo/analysis/EnergyScore.h>
+#include <nuvo/analysis/OneShotPitch.h>
 #include <nuvo/analysis/TransientDetector.h>
 #include <nuvo/analysis/rk/KeyAnalyzer.h>
-#include <nuvo/analysis/rk/SpiralAnalyzer.h>
 
 #include "signalsmith-linear/fft.h"
 
@@ -224,6 +224,27 @@ KeyReading readKey(const std::vector<float>& mono, double sampleRate, int channe
     return out;
 }
 
+// Major or minor, for a sample, on the engine's tonic. The engine (built for whole songs) leans major on a lone bass
+// line, arp or pad: a note's 5th harmonic is two octaves and a major 3rd above it, so the tonic feeds the major 3rd and
+// the 4th feeds the major 6th, and a minor loop with a quiet minor 3rd (or none) read as major. Here the minor side
+// (m3 + m6) is weighed against the major side (M3 + M6) less that leakage, `leak` x (tonic + 4th).
+// leak 0.3: on synthetic loops with known keys (progressions, arps, pads; sine to saw timbres; every key) every major
+// stays major up to 0.3 and they start to fail at 0.4; minors read right 86 % -> 99 %. On 1,475 labelled minor loops
+// from real sample packs, minor when the tonic is right: 35 % -> 93 %, exact key 16 % -> 42 %. (nuvocrate_cli
+// --benchmark.) When the engine names a mode (Dorian, Phrygian...), its tonic is kept and the same rule picks major or
+// minor: packs label samples major or minor, and on samples the mode stage was mostly wrong (a plain minor triad arp
+// read as Phrygian; right on 1 of 4 real loops and 6 of 20 synthetic ones).
+int sampleKey(const rk::KeySummary& s)
+{
+    if (! s.valid || s.majorMinorKey < 0)
+        return s.majorMinorKey;
+    constexpr double leak = 0.3;
+    const int t = s.mode.modal && s.mode.tonic >= 0 ? s.mode.tonic : rk::keyTonic(s.majorMinorKey);
+    const auto at = [&](int i) { return s.aggregate[static_cast<std::size_t>((t + i) % 12)]; };
+    const bool minor = at(3) + at(8) >= at(4) + at(9) - leak * (at(0) + at(5));
+    return rk::keyIndex(t, minor);
+}
+
 double keyConfidence(const rk::KeySummary& s)
 {
     if (! s.valid)
@@ -347,107 +368,6 @@ LoopTempo loopTempoFromLength(const juce::AudioBuffer<float>& audio, double samp
         out.confidence = 0.4;
         out.source = "analysis";
         return out;
-    }
-    return out;
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
-RootReading oneShotRoot(const juce::AudioBuffer<float>& audio, double sampleRate)
-{
-    RootReading out;
-    const int n = std::min(audio.getNumSamples(), static_cast<int>(sampleRate * 4.0)); // the first 4 s is the body
-    if (n <= 0 || sampleRate <= 0.0)
-        return out;
-    auto mono = toMono(audio, n);
-    // Lead-in of silence so YIN has its history from the first sample on (it reads nothing before 8192 samples).
-    std::vector<float> padded(8192, 0.0f);
-    padded.insert(padded.end(), mono.begin(), mono.end());
-    padded.resize(padded.size() + static_cast<std::size_t>(sampleRate * 0.1), 0.0f);
-
-    float peak = 0.0f;
-    int peakAt = 0;
-    for (int i = 0; i < n; ++i)
-        if (std::abs(mono[static_cast<std::size_t>(i)]) > peak)
-        {
-            peak = std::abs(mono[static_cast<std::size_t>(i)]);
-            peakAt = i;
-        }
-    if (peak < 1.0e-4f)
-        return out;
-    const juce::int64 bodyFrom = 8192 + peakAt + static_cast<juce::int64>(0.02 * sampleRate); // past the attack
-
-    rk::SpiralAnalyzer spiral;
-    spiral.prepare(sampleRate);
-    struct Vote
-    {
-        double midi, weight;
-    };
-    std::vector<Vote> yin, grouped;
-    constexpr int block = 256;
-    juce::int64 pushed = 0;
-    for (std::size_t i = 0; i < padded.size(); i += block)
-    {
-        const int len = static_cast<int>(std::min<std::size_t>(block, padded.size() - i));
-        const bool ready = spiral.push(padded.data() + i, len);
-        pushed += len;
-        if (! ready || pushed < bodyFrom || pushed > 8192 + n)
-            continue;
-        const auto p = spiral.pitch();
-        if (p.valid && p.clarity >= 0.7f)
-            yin.push_back({ p.midi, p.clarity * std::max(0.05f, spiral.inputLevel()) });
-        // Grouped notes: the loudest steady one.
-        const auto& notes = spiral.notes();
-        const rk::Note* best = nullptr;
-        for (const auto& note : notes)
-            if (note.stability >= 0.4f && (best == nullptr || note.level > best->level))
-                best = &note;
-        if (best != nullptr)
-            grouped.push_back({ best->midi, best->level });
-    }
-
-    const auto weightedMedian = [](std::vector<Vote> votes, double& agreement) {
-        std::sort(votes.begin(), votes.end(), [](const Vote& a, const Vote& b) { return a.midi < b.midi; });
-        double total = 0.0;
-        for (const auto& v : votes)
-            total += v.weight;
-        double acc = 0.0, median = votes.front().midi;
-        for (const auto& v : votes)
-        {
-            acc += v.weight;
-            if (acc >= 0.5 * total)
-            {
-                median = v.midi;
-                break;
-            }
-        }
-        double near = 0.0;
-        for (const auto& v : votes)
-            if (std::abs(v.midi - median) <= 0.5)
-                near += v.weight;
-        agreement = total > 0.0 ? near / total : 0.0;
-        return median;
-    };
-
-    if (yin.size() >= 3)
-    {
-        double agreement = 0.0;
-        const double median = weightedMedian(yin, agreement);
-        if (agreement >= 0.5)
-        {
-            out.midi = median;
-            out.confidence = std::clamp(agreement, 0.0, 1.0);
-            return out;
-        }
-    }
-    if (grouped.size() >= 3)
-    {
-        double agreement = 0.0;
-        const double median = weightedMedian(grouped, agreement);
-        if (agreement >= 0.6)
-        {
-            out.midi = median;
-            out.confidence = 0.8 * agreement;
-        }
     }
     return out;
 }
@@ -609,7 +529,8 @@ SampleInfo analyseSample(const juce::AudioBuffer<float>& audio, double sampleRat
             tempo = loopTempoFromLength(loopAudio, sampleRate, duration, detected, hintBpm, options.tempoRangeLow, info.beatsPerBar);
     }
 
-    const bool rhythmic = hits.onsets.size() >= 3 || info.percussiveness >= 0.3;
+    // One hit, however sharp, is not a rhythm: a lone 808 or piano note of 1.5 s fits "1 bar at 160 BPM" exactly.
+    const bool rhythmic = hits.onsets.size() >= 3 || (info.percussiveness >= 0.3 && hits.onsets.size() >= 2);
     if (metaTempo || meta.loop)
         info.type = SampleType::loop;
     else if (saysOneShot || clearlyShort)
@@ -647,9 +568,9 @@ SampleInfo analyseSample(const juce::AudioBuffer<float>& audio, double sampleRat
         info.kind = drumLike ? SampleKind::drums : SampleKind::tonal;
         if (! drumLike && key.summary.valid && key.summary.majorMinorKey >= 0)
         {
-            info.key = key.summary.majorMinorKey;
-            info.keyName = key.summary.displayName();
-            info.camelot = rk::camelotCode(key.summary.displayCamelotKey());
+            info.key = sampleKey(key.summary);
+            info.keyName = rk::keyLongName(info.key);
+            info.camelot = rk::camelotCode(info.key);
             info.keyConfidence = kc;
             info.keySource = key.summary.mode.modal ? "mode stage"
                              : key.summary.majorMinorKey != key.summary.key ? "bass tonic"
@@ -658,19 +579,71 @@ SampleInfo analyseSample(const juce::AudioBuffer<float>& audio, double sampleRat
     }
     else
     {
-        // One-shot: its root (or a chord), unless it is noise.
-        const auto root = oneShotRoot(body, sampleRate);
-        if (root.midi >= 0.0)
+        // One-shot: its pitch (OneShotPitch.h); else the note its name gives; else a chord, when the sound is periodic yet
+        // no single note explains it (a chord found in noise is not one); else the file's metadata.
+        const auto pitch = trackOneShotPitch(body, sampleRate);
+        const int namePc = options.useNameKey && info.hints.key ? info.hints.key->tonic : -1;
+        const bool chordHeard = key.chord >= 0 && kc >= 0.4 && (pitch.polyphonic || (pitch.candidate >= 0.0 && pitch.harmonicity < 0.7));
+        // A pitch class in the octave nearest `around`.
+        const auto inOctave = [](int pc, double around) {
+            const int base = static_cast<int>(std::lround(around));
+            for (int d = 0; d <= 6; ++d)
+                for (int s : { d, -d })
+                    if ((((base + s) % 12) + 12) % 12 == pc)
+                        return static_cast<double>(base + s);
+            return around;
+        };
+        const auto pcOf = [](double midi) { return ((static_cast<int>(std::lround(midi)) % 12) + 12) % 12; };
+        if (pitch.lower >= 0.0)
         {
-            info.rootMidi = root.midi;
-            info.rootConfidence = root.confidence;
-            info.keySource = "YIN root";
+            // Two notes: the one the name gives, when it gives one of them (labels of a fourth name either); else the
+            // root its interval implies (OneShotPitch.h).
+            info.lowerMidi = pitch.lower;
+            info.upperMidi = pitch.upper;
+            if (namePc >= 0 && (namePc == pcOf(pitch.lower) || namePc == pcOf(pitch.upper)))
+            {
+                info.rootMidi = namePc == pcOf(pitch.lower) ? pitch.lower : pitch.upper;
+                info.rootConfidence = 0.85;
+                info.keySource = "two notes, file name";
+            }
+            else
+            {
+                info.rootMidi = pitch.midi;
+                info.rootConfidence = pitch.confidence;
+                info.keySource = "two notes";
+            }
         }
-        else if (key.chord >= 0 && kc >= 0.4)
+        else if (pitch.midi >= 0.0 && pitch.confidence >= 0.6)
+        {
+            info.rootMidi = pitch.midi;
+            info.rootConfidence = pitch.confidence;
+            info.keySource = "pitch";
+        }
+        else if (namePc >= 0)
+        {
+            const double around = pitch.midi >= 0.0       ? pitch.midi
+                                  : pitch.candidate >= 0.0 ? pitch.candidate
+                                  : chordHeard             ? 48.0 + rk::chordRoot(key.chord)
+                                                           : 48.0;
+            info.rootMidi = inOctave(namePc, around);
+            info.rootConfidence = 0.8;
+            info.keySource = "file name";
+        }
+        else if (pitch.midi >= 0.0 && ! (pitch.polyphonic && chordHeard))
+        {
+            info.rootMidi = pitch.midi; // a reading to go by, marked as uncertain
+            info.rootConfidence = pitch.confidence;
+            info.keySource = "pitch";
+        }
+        else if (chordHeard)
         {
             info.chord = key.chord;
             info.rootMidi = 48.0 + rk::chordRoot(key.chord);
-            info.rootConfidence = kc;
+            // Sure only when the chord's root is also the period its notes share (a major triad's root, two octaves
+            // down): the chord stage alone names the wrong root of a stab two times in three.
+            const bool periodAgrees = pitch.candidate >= 0.0
+                                      && ((static_cast<int>(std::lround(pitch.candidate)) % 12) + 12) % 12 == rk::chordRoot(key.chord);
+            info.rootConfidence = periodAgrees ? kc : std::min(kc, 0.45);
             info.keyName = rk::chordName(key.chord);
             info.keySource = "chord";
         }
@@ -683,11 +656,11 @@ SampleInfo analyseSample(const juce::AudioBuffer<float>& audio, double sampleRat
         // A long tonal one-shot (a pad, a chord) also gets a key.
         if (duration >= 2.0 && key.summary.valid && kc >= 0.6 && info.percussiveness < 0.4)
         {
-            info.key = key.summary.majorMinorKey;
-            info.camelot = rk::camelotCode(key.summary.displayCamelotKey());
+            info.key = sampleKey(key.summary);
+            info.camelot = rk::camelotCode(info.key);
             info.keyConfidence = kc;
             if (info.keyName.isEmpty())
-                info.keyName = key.summary.displayName();
+                info.keyName = rk::keyLongName(info.key);
         }
     }
 
@@ -732,13 +705,45 @@ SampleInfo analyseSample(const juce::AudioBuffer<float>& audio, double sampleRat
     }
 
     // ---- The file name against the analysis -------------------------------------------------------------------------
+    if (info.type == SampleType::oneShot && (info.keySource == "pitch" || info.keySource.startsWith("two notes")))
+    {
+        const auto pcOf = [](double midi) { return ((static_cast<int>(std::lround(midi)) % 12) + 12) % 12; };
+        const bool two = info.keySource.startsWith("two notes");
+        info.tuningCents = 100.0 * (two ? info.lowerMidi - std::round(info.lowerMidi) : info.rootMidi - std::round(info.rootMidi));
+        // A note the audio is sure of, and the name gives another: a bare "C" names the note. A key ("Cm", "E major")
+        // names the song's key, and a note of its tonic chord (a "Cm" vocal sung on G) fits it. Two notes: the name
+        // may give either.
+        if (info.hints.key && info.rootConfidence >= 0.6)
+        {
+            const int tonic = info.hints.key->tonic;
+            const auto named = [&](int pc) {
+                if (pc == tonic)
+                    return true;
+                const int above = (pc - tonic + 12) % 12;
+                return info.hints.key->explicitMode && (above == 7 || above == (info.hints.key->minor ? 3 : 4));
+            };
+            info.keyDisagrees = two ? ! named(pcOf(info.lowerMidi)) && ! named(pcOf(info.upperMidi)) : ! named(pcOf(info.rootMidi));
+        }
+    }
     if (info.hints.bpm > 0.0 && info.bpm > 0.0 && ! octaveRelated(info.hints.bpm, info.bpm, 1.0 / info.bpm))
         info.bpmDisagrees = true;
-    if (info.hints.key && info.hints.key->explicitMode && info.key >= 0)
+    if (info.hints.key && info.hints.key->explicitMode)
     {
         const int hinted = rk::keyIndex(info.hints.key->tonic, info.hints.key->minor);
-        const auto a = rk::toMusicalKey(hinted), b = rk::toMusicalKey(info.key);
-        info.keyDisagrees = a.camelotNumber() != b.camelotNumber(); // a relative key is not a disagreement
+        if (options.useNameKey)
+        {
+            // The name's key is the key (on a one-shot too: its root stays as read). Nothing left to disagree with.
+            info.key = hinted;
+            info.keyName = rk::keyLongName(hinted);
+            info.camelot = rk::camelotCode(hinted);
+            info.keyConfidence = 1.0;
+            info.keySource = "file name";
+        }
+        else if (info.key >= 0)
+        {
+            const auto a = rk::toMusicalKey(hinted), b = rk::toMusicalKey(info.key);
+            info.keyDisagrees = info.keyDisagrees || a.camelotNumber() != b.camelotNumber(); // a relative key is not a disagreement
+        }
     }
 
     info.ok = true;

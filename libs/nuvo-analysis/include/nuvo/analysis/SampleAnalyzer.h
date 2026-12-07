@@ -27,7 +27,9 @@
 namespace nuvo::analysis
 {
 // Bump when any reading below would change for the same file: rows with an older version are analysed again.
-inline constexpr int analysisVersion = 2; // 2: one-shot kind from names first
+inline constexpr int analysisVersion = 5; // 2: one-shot kind from names first; 3: a key in the file name is used,
+                                           //    and major/minor weighs the harmonics' leak (sampleKey); 4: one-shot pitch
+                                           //    (OneShotPitch.h), and one hit is not a loop; 5: two notes at once
 
 enum class SampleType { unknown = 0, oneShot = 1, loop = 2 };
 enum class SampleKind { unknown = 0, drums = 1, tonal = 2, fx = 3 };
@@ -82,6 +84,7 @@ struct SampleInfo
     double rootMidi = -1.0;     // with cents; -1 none
     int chord = -1;             // rk chord index; -1 none
     double rootConfidence = 0.0;
+    double lowerMidi = -1.0, upperMidi = -1.0; // two notes at once (a fifth, a fourth, a third): both; the root is one
 
     // Other
     double energyRaw = 0.0;
@@ -104,6 +107,9 @@ struct AnalysisOptions
     double tempoRangeLow = 88.0;   // tempos are folded into [low, 2 low] when nothing else decides (NuvoDeck's default)
     double maxSeconds = 300.0;     // longer files are analysed over their first five minutes
     const std::atomic<bool>* cancel = nullptr;
+    // A key the file name states with its mode ("Gm", "F#min", "A major", "8A") is the sample's key: a pack's label is
+    // more reliable than reading the key from a lone bass line or arp. Off for benchmarks that score the detector.
+    bool useNameKey = true;
 };
 
 // The whole pipeline on decoded audio. `fileName` and `folders` feed the hints (may be empty).
@@ -131,15 +137,7 @@ struct LoopTempo
 LoopTempo loopTempoFromLength(const juce::AudioBuffer<float>& audio, double sampleRate, double durationSeconds,
                               double detected, double hintBpm, double rangeLow, int beatsPerBar = 4);
 
-struct RootReading
-{
-    double midi = -1.0;
-    double confidence = 0.0;
-};
 
-// The pitch of a one-shot's body (YIN readings past the attack, clarity-weighted median), or of its loudest grouped
-// note when YIN finds no clear period (a sub below 40 Hz, a bell).
-RootReading oneShotRoot(const juce::AudioBuffer<float>& audio, double sampleRate);
 
 juce::String noteNameWithOctave(double midi); // "F1", "C#3"
 juce::String centsText(double midi);          // "-12 ct" (empty within +-2 cents)

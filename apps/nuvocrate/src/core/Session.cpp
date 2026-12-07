@@ -21,6 +21,8 @@ juce::var Settings::toVar() const
     o->setProperty("quantise", quantise);
     o->setProperty("tempoRangeLow", tempoRangeLow);
     o->setProperty("layerBars", layerBars);
+    o->setProperty("sourcesWidth", sourcesWidth);
+    o->setProperty("inspectorWidth", inspectorWidth);
     o->setProperty("dragFolder", dragFolder.getFullPathName());
     o->setProperty("audioDevice", audioDeviceXml);
     o->setProperty("lastFilter", lastFilter);
@@ -43,6 +45,8 @@ Settings Settings::fromVar(const juce::var& v)
     s.quantise = juce::jlimit(0, 2, static_cast<int>(v.getProperty("quantise", 2)));
     s.tempoRangeLow = juce::jlimit(60.0, 120.0, static_cast<double>(v.getProperty("tempoRangeLow", 88.0)));
     s.layerBars = juce::jlimit(1, 16, static_cast<int>(v.getProperty("layerBars", 4)));
+    s.sourcesWidth = juce::jlimit(160, 900, static_cast<int>(v.getProperty("sourcesWidth", 236)));
+    s.inspectorWidth = juce::jlimit(200, 900, static_cast<int>(v.getProperty("inspectorWidth", 286)));
     const auto drag = v.getProperty("dragFolder", {}).toString();
     if (juce::File::isAbsolutePath(drag))
         s.dragFolder = juce::File(drag);

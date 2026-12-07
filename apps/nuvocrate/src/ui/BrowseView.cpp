@@ -82,10 +82,64 @@ void SourcesPanel::addFolder()
         if (f.isDirectory())
         {
             const auto id = owner.core.scanner.addRoot(f);
+            expanded.insert(expandKey(id, {}));
             owner.selectSource(Filter::Source::root, id);
         }
         refresh();
     });
+}
+
+const SourcesPanel::FolderTree& SourcesPanel::tree(juce::int64 rootId)
+{
+    auto& db = owner.core.db;
+    if (treesAt != db.structureChangeCount())
+    {
+        trees.clear();
+        treesAt = db.structureChangeCount();
+    }
+    if (const auto it = trees.find(rootId); it != trees.end())
+        return it->second;
+    FolderTree t;
+    for (const auto& [folder, n] : db.folderCounts(rootId))
+    {
+        t.total[{}] += n;
+        if (folder.isEmpty())
+            continue;
+        juce::String path;
+        for (const auto& part : juce::StringArray::fromTokens(folder, "/", {}))
+        {
+            if (part.isEmpty())
+                continue;
+            t.children[path].addIfNotAlreadyThere(part);
+            path = path.isEmpty() ? part : path + "/" + part;
+            t.total[path] += n;
+        }
+    }
+    for (auto& [parent, names] : t.children)
+        names.sortNatural();
+    return trees[rootId] = std::move(t);
+}
+
+void SourcesPanel::addFolderItems(juce::int64 rootId, const FolderTree& t, const juce::String& parent, int depth)
+{
+    const auto kids = t.children.find(parent);
+    if (kids == t.children.end())
+        return;
+    for (const auto& name : kids->second)
+    {
+        const auto path = parent.isEmpty() ? name : parent + "/" + name;
+        Item it { Item::source, name };
+        it.count = t.total.count(path) != 0 ? t.total.at(path) : 0;
+        it.depth = depth;
+        it.src = Filter::Source::folder;
+        it.id = rootId;
+        it.folder = path;
+        it.hasChildren = t.children.count(path) != 0;
+        it.expanded = it.hasChildren && expanded.count(expandKey(rootId, path)) != 0;
+        items.push_back(it);
+        if (it.expanded)
+            addFolderItems(rootId, t, path, depth + 1);
+    }
 }
 
 void SourcesPanel::refresh()
@@ -97,39 +151,96 @@ void SourcesPanel::refresh()
         h.icon = icon;
         items.push_back(h);
     };
+    const auto plain = [this](const juce::String& text, int count, Filter::Source src, juce::int64 id = 0) {
+        Item it { Item::source, text, count };
+        it.src = src;
+        it.id = id;
+        items.push_back(it);
+        return &items.back();
+    };
     header("LIBRARY", "library");
-    items.push_back({ Item::source, "All samples", db.countAll(), false, Filter::Source::all });
-    items.push_back({ Item::source, "Favourites", -1, false, Filter::Source::favourites });
-    items.push_back({ Item::source, "Recently played", -1, false, Filter::Source::recent });
-    items.push_back({ Item::source, "Dragged to DAW", -1, false, Filter::Source::dragged });
+    plain("All samples", db.countAll(), Filter::Source::all);
+    plain("Favourites", -1, Filter::Source::favourites);
+    plain("Recently played", -1, Filter::Source::recent);
+    plain("Dragged to DAW", -1, Filter::Source::dragged);
     header("FOLDERS", "folders");
+    int total = 0;
     for (const auto& r : db.roots())
     {
-        Item root { Item::source, r.name, r.count, false, Filter::Source::root, r.id };
+        total += r.count;
+        const auto& t = tree(r.id);
+        Item root { Item::source, r.name, r.count };
+        root.src = Filter::Source::root;
+        root.id = r.id;
         root.offline = ! r.online;
+        root.hasChildren = t.children.count({}) != 0;
+        root.expanded = root.hasChildren && expanded.count(expandKey(r.id, {})) != 0;
         items.push_back(root);
-        if (owner.filter.source == Filter::Source::root || owner.filter.source == Filter::Source::folder)
-            if (owner.filter.sourceId == r.id)
-                for (const auto& [name, count] : db.topFolders(r.id))
-                {
-                    items.push_back({ Item::source, name, count, true, Filter::Source::folder, r.id, name });
-                }
+        if (root.expanded)
+            addFolderItems(r.id, t, {}, 1);
     }
     header("COLLECTIONS", "bookmark");
     for (const auto& c : db.collections())
-    {
-        Item it { Item::source, c.name, c.count, false, Filter::Source::collection, c.id };
-        it.swatch = juce::Colour(c.colour);
-        items.push_back(it);
-    }
+        plain(c.name, c.count, Filter::Source::collection, c.id)->swatch = juce::Colour(c.colour);
     header("TOOLS", "wrench");
-    items.push_back({ Item::source, "Duplicates", -1, false, Filter::Source::duplicates });
+    plain("Duplicates", -1, Filter::Source::duplicates);
     list.updateContent();
+    // The list's own selection follows the current source, so the keys move on from it.
+    const int row = currentRow();
+    if (row != list.getSelectedRow())
+    {
+        const juce::ScopedValueSetter<bool> guard(syncingSelection, true);
+        if (row >= 0)
+            list.selectRow(row, true, true);
+        else
+            list.deselectAllRows();
+    }
+    lastKeyboardRow = row;
     list.repaint();
-    int total = 0;
-    for (const auto& r : db.roots())
-        total += r.count;
     setTitle("SOURCES", {}, juce::String(total));
+}
+
+int SourcesPanel::currentRow() const
+{
+    for (int i = 0; i < static_cast<int>(items.size()); ++i)
+        if (isCurrent(items[static_cast<std::size_t>(i)]))
+            return i;
+    return -1;
+}
+
+void SourcesPanel::revealCurrent()
+{
+    const auto& f = owner.filter;
+    if (f.source != Filter::Source::root && f.source != Filter::Source::folder)
+        return;
+    expanded.insert(expandKey(f.sourceId, {}));
+    juce::String path;
+    for (const auto& part : juce::StringArray::fromTokens(f.folderPrefix, "/", {}))
+    {
+        if (part.isEmpty())
+            continue;
+        path = path.isEmpty() ? part : path + "/" + part;
+        expanded.insert(expandKey(f.sourceId, path));
+    }
+}
+
+void SourcesPanel::setExpanded(const Item& it, bool open)
+{
+    if (! it.hasChildren)
+        return;
+    const auto key = expandKey(it.id, it.src == Filter::Source::root ? juce::String() : it.folder);
+    if (open)
+        expanded.insert(key);
+    else
+        expanded.erase(key);
+    refresh();
+}
+
+void SourcesPanel::choose(const Item& it)
+{
+    if (it.hasChildren)
+        expanded.insert(expandKey(it.id, it.src == Filter::Source::root ? juce::String() : it.folder));
+    owner.selectSource(it.src, it.id, it.folder); // refreshes the list
 }
 
 bool SourcesPanel::isCurrent(const Item& it) const
@@ -169,7 +280,19 @@ void SourcesPanel::paintListBoxItem(int row, juce::Graphics& g, int w, int h, bo
         g.setColour(theme::selected);
         g.fillRoundedRectangle(r.toFloat().reduced(0, 1), 5.0f);
     }
-    r.removeFromLeft(it.sub ? 24 : 8);
+    const bool folderRow = it.src == Filter::Source::root || it.src == Filter::Source::folder;
+    if (folderRow)
+    {
+        // Indent per level, then the chevron (open / closed) when the folder has folders in it.
+        r.removeFromLeft(8 + it.depth * 14);
+        const auto chevron = r.removeFromLeft(14);
+        if (it.hasChildren)
+            drawIcon(g, it.expanded ? "chevronDown" : "chevronRight", chevron.toFloat().withSizeKeepingCentre(11, 11),
+                     it.offline ? theme::t3 : theme::t2);
+        r.removeFromLeft(3);
+    }
+    else
+        r.removeFromLeft(8);
     r.removeFromRight(8);
     if (! it.swatch.isTransparent())
     {
@@ -181,10 +304,12 @@ void SourcesPanel::paintListBoxItem(int row, juce::Graphics& g, int w, int h, bo
     {
         g.setFont(theme::medium(10.0f));
         g.setColour(theme::t3);
-        g.drawText(it.offline ? "offline" : juce::String(it.count), r.removeFromRight(56), juce::Justification::centredRight, false);
+        const auto countText = it.offline ? juce::String("offline") : juce::String(it.count);
+        const int countWidth = juce::jmax(28, juce::GlyphArrangement::getStringWidthInt(theme::medium(10.0f), countText) + 6);
+        g.drawText(countText, r.removeFromRight(countWidth), juce::Justification::centredRight, false);
     }
     g.setFont(theme::medium(12.0f));
-    g.setColour(it.offline ? theme::t3 : it.sub ? theme::t2 : theme::t1);
+    g.setColour(it.offline ? theme::t3 : it.depth > 0 ? theme::t2 : theme::t1);
     g.drawText(it.text, r, juce::Justification::centredLeft, true);
 }
 
@@ -194,16 +319,83 @@ void SourcesPanel::listBoxItemClicked(int row, const juce::MouseEvent& e)
         return;
     const auto it = items[static_cast<std::size_t>(row)];
     if (it.kind == Item::header)
+    {
+        refresh(); // put the list's selection back on the current source
         return;
+    }
     if (e.mods.isPopupMenu())
     {
         if (it.src == Filter::Source::root)
             showRootMenu(it);
         else if (it.src == Filter::Source::collection)
             showCollectionMenu(it);
+        refresh();
         return;
     }
-    owner.selectSource(it.src, it.id, it.folder);
+    const bool folderRow = it.src == Filter::Source::root || it.src == Filter::Source::folder;
+    if (folderRow && it.hasChildren && e.x < chevronRight(it))
+    {
+        setExpanded(it, ! it.expanded); // the chevron opens and closes without choosing
+        return;
+    }
+    choose(it);
+}
+
+void SourcesPanel::selectedRowsChanged(int row)
+{
+    // The mouse is handled in listBoxItemClicked (a chevron click must not choose); this is the keys.
+    if (syncingSelection || juce::ModifierKeys::currentModifiers.isAnyMouseButtonDown())
+        return;
+    if (row < 0 || row >= static_cast<int>(items.size()))
+        return;
+    if (items[static_cast<std::size_t>(row)].kind == Item::header)
+    {
+        // Step over a heading in the direction of travel (or back, at the ends).
+        const int dir = row >= lastKeyboardRow ? 1 : -1;
+        int next = row + dir;
+        if (next < 0 || next >= static_cast<int>(items.size()))
+            next = lastKeyboardRow;
+        if (next >= 0 && next != row)
+            list.selectRow(next);
+        return;
+    }
+    lastKeyboardRow = row;
+    const auto it = items[static_cast<std::size_t>(row)];
+    if (! isCurrent(it))
+        owner.selectSource(it.src, it.id, it.folder);
+}
+
+bool SourcesPanel::keyPressed(const juce::KeyPress& k)
+{
+    const int row = list.getSelectedRow();
+    if (row < 0 || row >= static_cast<int>(items.size()))
+        return false;
+    const auto it = items[static_cast<std::size_t>(row)];
+    const bool folderRow = it.src == Filter::Source::root || it.src == Filter::Source::folder;
+    if (! folderRow)
+        return false;
+    if (k == juce::KeyPress::rightKey)
+    {
+        if (it.hasChildren && ! it.expanded)
+            setExpanded(it, true);
+        else if (it.hasChildren && row + 1 < static_cast<int>(items.size()))
+            list.selectRow(row + 1); // into the first folder
+        return true;
+    }
+    if (k == juce::KeyPress::leftKey)
+    {
+        if (it.hasChildren && it.expanded)
+            setExpanded(it, false);
+        else if (it.depth > 0)
+            for (int i = row - 1; i >= 0; --i) // out to the parent
+                if (items[static_cast<std::size_t>(i)].depth == it.depth - 1)
+                {
+                    list.selectRow(i);
+                    break;
+                }
+        return true;
+    }
+    return false;
 }
 
 void SourcesPanel::showRootMenu(const Item& it)
@@ -795,7 +987,17 @@ void ResultsPanel::paintCell(juce::Graphics& g, int row, int column, int w, int 
                 if (r.type == 2 && r.bars > 0.0)
                     t = juce::String(r.bars, r.bars == std::floor(r.bars) ? 0 : 1) + (r.bars == 1.0 ? " bar" : " bars");
                 else if (r.rootMidi >= 0.0)
+                {
                     t = noteText(r.rootMidi);
+                    const auto pcOf = [](double m) { return ((static_cast<int>(std::lround(m)) % 12) + 12) % 12; };
+                    if (r.lowerMidi >= 0.0 && pcOf(r.lowerMidi) != pcOf(r.rootMidi)) // two notes, the root on top: "D3/A"
+                        t += "/" + rk::noteName(pcOf(r.lowerMidi));
+                    if (r.rootConfidence < 0.6) // a root to go by, not a sure one
+                    {
+                        t = "~" + t;
+                        g.setColour(theme::t3);
+                    }
+                }
                 else
                     t = juce::String(r.duration, 2) + " s";
             }
@@ -1311,13 +1513,24 @@ void InspectorPanel::showSample(const std::optional<SampleRow>& row)
         if (r.key >= 0)
             facts.push_back({ "KEY", r.camelot + "  " + r.keyName + (detail->pinnedKey >= 0 ? "  (set by you)" : "  " + detail->keySource + " " + conf(detail->keyConfidence)) });
         if (r.rootMidi >= 0)
-            facts.push_back({ "ROOT", noteText(r.rootMidi) + (std::abs(detail->tuningCents) >= 5 ? "  " + nuvo::analysis::centsText(detail->tuningCents) : juce::String()) + "  " + conf(detail->rootConfidence) });
+            facts.push_back({ "ROOT", noteText(r.rootMidi) + (std::abs(detail->tuningCents) >= 5 ? "  " + nuvo::analysis::centsText(detail->tuningCents) : juce::String())
+                                          + (r.key < 0 && detail->keySource.isNotEmpty() ? "  " + detail->keySource : juce::String()) + " " + conf(detail->rootConfidence)
+                                          + (detail->rootConfidence < 0.6 ? "  (uncertain)" : juce::String()) });
+        if (r.lowerMidi >= 0 && r.upperMidi >= 0)
+        {
+            const int semis = static_cast<int>(std::lround(r.upperMidi - r.lowerMidi));
+            const juce::String interval = semis == 3 ? "minor third" : semis == 4 ? "major third" : semis == 5 ? "fourth" : semis == 7 ? "fifth"
+                                          : semis == 8 ? "minor sixth" : semis == 9 ? "major sixth" : semis == 16 ? "major tenth"
+                                                                                                            : juce::String(semis) + " semitones";
+            facts.push_back({ "NOTES", noteText(r.lowerMidi) + " + " + noteText(r.upperMidi) + "  (" + interval + ")" });
+        }
         if (r.chord >= 0)
             facts.push_back({ "CHORD", rk::chordName(r.chord) });
         if (r.hintBpm > 0 && r.bpmDisagrees)
             facts.push_back({ "NAME SAYS", bpmText(r.hintBpm) + " BPM" });
         if (r.hintKey >= 0 && r.keyDisagrees)
-            facts.push_back({ "NAME SAYS", rk::camelotCode(r.hintKey) + "  " + rk::keyLongName(r.hintKey) });
+            facts.push_back({ "NAME SAYS", r.type != 2 && r.key < 0 ? rk::noteName(rk::keyTonic(r.hintKey)) // a one-shot's note
+                                                                    : rk::camelotCode(r.hintKey) + "  " + rk::keyLongName(r.hintKey) });
         if (r.energyRaw > 0)
             facts.push_back({ "ENERGY", juce::String(owner.core.db.energyLevel(r.energyRaw)) + " / 10" });
         if (! detail->collections.empty())
@@ -1436,14 +1649,91 @@ void InspectorPanel::resized()
 }
 
 // ======================================================================================================================
+// Column divider
+// ======================================================================================================================
+ColumnDivider::ColumnDivider() { setMouseCursor(juce::MouseCursor::LeftRightResizeCursor); }
+
+void ColumnDivider::paint(juce::Graphics& g)
+{
+    if (! dragging && ! isMouseOver())
+        return;
+    g.setColour(dragging ? theme::accent : theme::t3.withAlpha(0.6f));
+    g.fillRoundedRectangle(getLocalBounds().toFloat().withSizeKeepingCentre(2.0f, getHeight() * 0.5f), 1.0f);
+}
+
+void ColumnDivider::mouseDown(const juce::MouseEvent&)
+{
+    dragging = true;
+    if (onDragStart)
+        onDragStart();
+    repaint();
+}
+
+void ColumnDivider::mouseDrag(const juce::MouseEvent& e)
+{
+    if (onDrag)
+        onDrag(e.getDistanceFromDragStartX());
+}
+
+void ColumnDivider::mouseUp(const juce::MouseEvent&)
+{
+    dragging = false;
+    if (onDragEnd)
+        onDragEnd();
+    repaint();
+}
+
+void ColumnDivider::mouseDoubleClick(const juce::MouseEvent&)
+{
+    if (onReset)
+        onReset();
+}
+
+// ======================================================================================================================
 // The view
 // ======================================================================================================================
 BrowseView::BrowseView(AppCore& c) : core(c)
 {
     filter = Filter::fromVar(juce::JSON::parse(core.session.settings().lastFilter));
     filter.limit = 500000;
-    for (auto* m : std::initializer_list<juce::Component*> { &sources, &find, &results, &preview, &inspector })
+    sources.revealCurrent();
+    for (auto* m : std::initializer_list<juce::Component*> { &sources, &find, &results, &preview, &inspector, &leftDivider, &rightDivider })
         addAndMakeVisible(m);
+    sourcesWidth = core.session.settings().sourcesWidth;
+    inspectorWidth = core.session.settings().inspectorWidth;
+    const auto save = [this] {
+        core.session.settings().sourcesWidth = sourcesWidth;
+        core.session.settings().inspectorWidth = inspectorWidth;
+        core.session.saveSettings();
+    };
+    leftDivider.setTooltip("Drag to widen or narrow SOURCES (double-click: default width)");
+    leftDivider.onDragStart = [this] { dragStartWidth = sourcesWidth; };
+    leftDivider.onDrag = [this](int dx) {
+        sourcesWidth = dragStartWidth + dx;
+        clampColumns();
+        resized();
+    };
+    leftDivider.onDragEnd = save;
+    leftDivider.onReset = [this, save] {
+        sourcesWidth = defaultSources;
+        clampColumns();
+        resized();
+        save();
+    };
+    rightDivider.setTooltip("Drag to widen or narrow the INSPECTOR (double-click: default width)");
+    rightDivider.onDragStart = [this] { dragStartWidth = inspectorWidth; };
+    rightDivider.onDrag = [this](int dx) {
+        inspectorWidth = dragStartWidth - dx; // dragging left widens it
+        clampColumns(true);
+        resized();
+    };
+    rightDivider.onDragEnd = save;
+    rightDivider.onReset = [this, save] {
+        inspectorWidth = defaultInspector;
+        clampColumns(true);
+        resized();
+        save();
+    };
     find.syncFromFilter();
     requery();
     startTimerHz(4);
@@ -1569,13 +1859,42 @@ void BrowseView::timerCallback()
 
 void BrowseView::paint(juce::Graphics& g) { g.fillAll(theme::background); }
 
+void BrowseView::clampColumns(bool inspectorGivesWayFirst)
+{
+    sourcesWidth = juce::jmax(minSources, sourcesWidth);
+    inspectorWidth = juce::jmax(minInspector, inspectorWidth);
+    const int room = getWidth() - 12 - 12; // the margins and the two gaps
+    if (room <= 0)
+        return;
+    // The middle keeps minMiddle: one side gives way, then (on a narrow window) the other.
+    if (int over = sourcesWidth + inspectorWidth + minMiddle - room; over > 0)
+    {
+        int& first = inspectorGivesWayFirst ? inspectorWidth : sourcesWidth;
+        int& second = inspectorGivesWayFirst ? sourcesWidth : inspectorWidth;
+        const int firstMin = inspectorGivesWayFirst ? minInspector : minSources;
+        const int secondMin = inspectorGivesWayFirst ? minSources : minInspector;
+        const int fromFirst = juce::jmin(over, first - firstMin);
+        first -= fromFirst;
+        over -= fromFirst;
+        second -= juce::jmin(over, second - secondMin);
+    }
+}
+
 void BrowseView::resized()
 {
+    // On a narrower window the saved widths give way for now, but are kept for when there is room again.
+    const int savedSources = sourcesWidth, savedInspector = inspectorWidth;
+    clampColumns(rightDivider.isMouseButtonDown());
     auto r = getLocalBounds().reduced(6);
-    sources.setBounds(r.removeFromLeft(236));
-    r.removeFromLeft(6);
-    inspector.setBounds(r.removeFromRight(286));
-    r.removeFromRight(6);
+    sources.setBounds(r.removeFromLeft(sourcesWidth));
+    leftDivider.setBounds(r.removeFromLeft(6).withTrimmedTop(8).withTrimmedBottom(8));
+    inspector.setBounds(r.removeFromRight(inspectorWidth));
+    rightDivider.setBounds(r.removeFromRight(6).withTrimmedTop(8).withTrimmedBottom(8));
+    if (! leftDivider.isMouseButtonDown() && ! rightDivider.isMouseButtonDown())
+    {
+        sourcesWidth = savedSources;
+        inspectorWidth = savedInspector;
+    }
     find.setBounds(r.removeFromTop(120));
     r.removeFromTop(6);
     preview.setBounds(r.removeFromBottom(238));

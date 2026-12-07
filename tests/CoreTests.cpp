@@ -11,6 +11,8 @@
 #include "core/Scanner.h"
 #include "core/Session.h"
 
+#include <sqlite3.h>
+
 using namespace nuvocrate;
 
 namespace
@@ -288,6 +290,28 @@ TEST("library: reopening keeps everything")
     CHECK(lib.db.open(lib.dbFile));
     CHECK(lib.db.countAll() == 6);
     CHECK(lib.byName("Noise_Hit.wav").rating == 5);
+}
+
+TEST("library: a version 4 library gains the two-note columns, and keeps its rows")
+{
+    TempLibrary lib;
+    {
+        Scanner scanner(lib.db, 2);
+        scanner.start();
+        scanner.addRoot(lib.root);
+        lib.scan(scanner);
+        lib.db.setRating(lib.byName("Noise_Hit.wav").id, 4);
+    }
+    lib.db.close();
+    sqlite3* raw = nullptr;
+    CHECK(sqlite3_open(lib.dbFile.getFullPathName().toRawUTF8(), &raw) == SQLITE_OK);
+    CHECK(sqlite3_exec(raw, "ALTER TABLE samples DROP COLUMN lower_midi; ALTER TABLE samples DROP COLUMN upper_midi; PRAGMA user_version=4;",
+                       nullptr, nullptr, nullptr) == SQLITE_OK);
+    sqlite3_close(raw);
+    CHECK(lib.db.open(lib.dbFile));
+    CHECK(lib.db.countAll() == 6);
+    const auto row = lib.byName("Noise_Hit.wav");
+    CHECK(row.rating == 4 && row.lowerMidi == -1.0 && row.upperMidi == -1.0);
 }
 
 // ---- Players ---------------------------------------------------------------------------------------------------------

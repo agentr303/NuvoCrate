@@ -1,5 +1,7 @@
 #pragma once
 
+#include <map>
+#include <set>
 #include <unordered_map>
 
 // BROWSE (NUVOCRATE_PLAN.md section 5, items 2-6): sources on the left; find, results and preview in the middle;
@@ -19,6 +21,11 @@ public:
     explicit SourcesPanel(BrowseView& owner);
     void refresh();
     void resized() override;
+    // Opens the tree down to the current folder (and the folder itself), so it can be seen.
+    void revealCurrent();
+    // Keys while the list has focus: up / down move through the sources; right opens a folder (or steps into it), left
+    // closes it (or steps out to its parent).
+    bool keyPressed(const juce::KeyPress& k) override;
 
 private:
     struct Item
@@ -26,22 +33,37 @@ private:
         enum Kind { header, source } kind = source;
         juce::String text;
         int count = -1;
-        bool sub = false;
+        int depth = 0;                 // folders: 0 a watched root, 1 its folders, 2 theirs...
         Filter::Source src = Filter::Source::all;
         juce::int64 id = 0;
-        juce::String folder;
+        juce::String folder;           // the path under the root ("Drums/Loops")
+        bool hasChildren = false, expanded = false;
         juce::Colour swatch = juce::Colours::transparentBlack;
         bool offline = false;
         juce::String icon; // headers
     };
+    // A root's folders (from LibraryDatabase::folderCounts): each folder's subfolders (natural order) and its samples
+    // with its subfolders'. Rebuilt when files come, go or move.
+    struct FolderTree
+    {
+        std::map<juce::String, juce::StringArray> children; // "" is the root
+        std::map<juce::String, int> total;
+    };
     int getNumRows() override { return static_cast<int>(items.size()); }
     void paintListBoxItem(int row, juce::Graphics&, int w, int h, bool selected) override;
     void listBoxItemClicked(int row, const juce::MouseEvent&) override;
-    void selectedRowsChanged(int) override {}
+    void selectedRowsChanged(int row) override;
     void showRootMenu(const Item& item);
     void showCollectionMenu(const Item& item);
     void addFolder();
     bool isCurrent(const Item& item) const;
+    const FolderTree& tree(juce::int64 rootId);
+    void addFolderItems(juce::int64 rootId, const FolderTree& t, const juce::String& parent, int depth);
+    static juce::String expandKey(juce::int64 rootId, const juce::String& folder) { return juce::String(rootId) + "|" + folder; }
+    void setExpanded(const Item& item, bool open);
+    void choose(const Item& item);  // select it as the source, and open it
+    int chevronRight(const Item& item) const { return 8 + item.depth * 14 + 14; } // x where the chevron's hit area ends
+    int currentRow() const;
 
     BrowseView& owner;
     std::vector<Item> items;
@@ -49,6 +71,11 @@ private:
     juce::OwnedArray<juce::TextButton> keys;
     juce::TextButton *addFolderKey = nullptr, *newCollection = nullptr;
     std::unique_ptr<juce::FileChooser> chooser;
+    std::set<juce::String> expanded;  // expandKey()s
+    std::map<juce::int64, FolderTree> trees;
+    juce::int64 treesAt = -1;         // LibraryDatabase::structureChangeCount when built
+    bool syncingSelection = false;
+    int lastKeyboardRow = -1;
 };
 
 // ---- Find ------------------------------------------------------------------------------------------------------------
@@ -176,6 +203,26 @@ private:
     juce::Rectangle<int> factsArea;
 };
 
+// ---- A column divider -------------------------------------------------------------------------------------------------
+// The gap between two columns: drag it to move the edge, double-click it for the default. Lights while hovered.
+class ColumnDivider : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    ColumnDivider();
+    std::function<void(int deltaX)> onDrag;  // from where the drag started
+    std::function<void()> onDragStart, onDragEnd, onReset;
+    void paint(juce::Graphics& g) override;
+    void mouseEnter(const juce::MouseEvent&) override { repaint(); }
+    void mouseExit(const juce::MouseEvent&) override { repaint(); }
+    void mouseDown(const juce::MouseEvent&) override;
+    void mouseDrag(const juce::MouseEvent& e) override;
+    void mouseUp(const juce::MouseEvent&) override;
+    void mouseDoubleClick(const juce::MouseEvent&) override;
+
+private:
+    bool dragging = false;
+};
+
 // ---- The view --------------------------------------------------------------------------------------------------------
 class BrowseView : public juce::Component, private juce::Timer
 {
@@ -205,6 +252,14 @@ public:
     InspectorPanel inspector { *this };
 
 private:
+    // The side columns' widths, clamped so the middle keeps its room (minimums below), and saved with the settings.
+    static constexpr int minSources = 160, minInspector = 200, minMiddle = 460;
+    static constexpr int defaultSources = 236, defaultInspector = 286;
+    void clampColumns(bool inspectorGivesWayFirst = false); // the column being dragged stops; else SOURCES gives way first
+    ColumnDivider leftDivider, rightDivider;
+    int sourcesWidth = defaultSources, inspectorWidth = defaultInspector;
+    int dragStartWidth = 0;
+
     void timerCallback() override;
     juce::int64 seenChanges = -1;
     int lastSessionKey = -2;
