@@ -290,6 +290,17 @@ Built and tested on Windows (Visual Studio 2026, JUCE 9.0.1). Everything below h
   a real tempo or key change, at the file's rate, and the rate change is a separate windowed-sinc resample; the players
   read with a 16-tap windowed sinc instead of linear interpolation and wrap loops without a sub-sample jump. Sine tests
   in `NuvoAnalysisTests` and `NuvoCrateCoreTests` hold it (> 90 dB clean through the player).
+- **Moved and renamed files (2026-12-07):** a new file whose content matches a missing sample (whole-file hash,
+  preferring the same name; for a sample never hashed, the same name, size and date) takes over the missing row, with
+  its tags, rating, collections, pins and readings. It is analysed again only when the new name or folders read
+  differently. Matched after every watched folder is walked, so a pack can move between them. The scan report counts
+  them ("moved or renamed"). Still found by the periodic rescan; there is no filesystem watcher yet.
+- **LEVEL MATCH and START AT SOUND (2026-12-07, Settings, PREVIEW, both on by default):** samples preview at about
+  -14 LUFS (BS.1770 with gating; loops by integrated loudness, one-shots by their loudest 400 ms; at most +12 dB, and
+  never past -1 dBFS sample peak). This applies to what plays and to the layers' renders, but not to the preview's
+  DRAG, which keeps the file's level. One-shots skip the silence before their first sound (40 dB below the peak, 1 ms
+  preroll and fade in), in the DRAG render too. Loops keep their start, on the bar. Both are measured when a sample
+  loads (`nuvo/analysis/Loudness.h`), so nothing is stored and older libraries need no re-analysis.
 - **Schema v2:** waveform, features and onsets live in `sample_data`, out of the rows the browser scans. A v1 → v2
   migration is in `LibraryDatabase::migrate` (no v1 library exists outside tests).
 

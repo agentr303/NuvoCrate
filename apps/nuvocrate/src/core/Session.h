@@ -27,6 +27,8 @@ struct Settings
     int key = -1;                // the app's own key (no DAW), rk index
     int pinnedKey = -1;          // overrides the DAW's key while set
     bool syncTempo = true, followKey = true, monitorInApp = false;
+    bool levelMatch = true;        // audition every sample at about the same loudness
+    bool startAtFirstSound = true; // one-shots skip the silence before their first sound
     int quantise = static_cast<int>(Quantise::bar);
     double tempoRangeLow = 88.0;
     int layerBars = 4;
@@ -38,8 +40,9 @@ struct Settings
     static Settings fromVar(const juce::var& v);
 };
 
-// Decodes a library row into what the players need.
-std::shared_ptr<const SourceAudio> loadSource(juce::AudioFormatManager& formats, const SampleRow& row);
+// Decodes a library row into what the players need: measures its loudness (the level-match gain) and, with
+// `startAtFirstSound`, cuts a one-shot's leading silence.
+std::shared_ptr<const SourceAudio> loadSource(juce::AudioFormatManager& formats, const SampleRow& row, bool startAtFirstSound = true);
 
 class Session : private juce::Timer, public juce::AudioIODeviceCallback
 {

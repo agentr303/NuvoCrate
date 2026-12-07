@@ -148,6 +148,8 @@ void Scanner::scanLoop()
             }
             std::stable_sort(all.begin(), all.end(), [first](const Root& a, const Root& b) { return (a.id == first) > (b.id == first); });
             ScanReport walk;
+            std::vector<FoundFile> found;
+            std::set<juce::int64> goneNow;
             const auto started = juce::Time::getMillisecondCounterHiRes();
             for (const auto& root : all)
             {
@@ -155,12 +157,15 @@ void Scanner::scanLoop()
                     break;
                 if (root.online && root.folder.isDirectory())
                 {
-                    scanRoot(root, walk);
+                    scanRoot(root, walk, found, goneNow);
                     ++walk.folders;
                 }
                 else
                     walk.offline.add(root.name.isNotEmpty() ? root.name : root.folder.getFullPathName());
             }
+            // After every folder is walked: a pack can move from one watched folder to another.
+            if (! stopFlag)
+                reconcileMoves(found, goneNow, walk);
             walk.done = true;
             walk.finished = juce::Time::getCurrentTime();
             walk.seconds = (juce::Time::getMillisecondCounterHiRes() - started) / 1000.0;
@@ -220,7 +225,7 @@ void Scanner::scanLoop()
     }
 }
 
-void Scanner::scanRoot(const Root& root, ScanReport& rep)
+void Scanner::scanRoot(const Root& root, ScanReport& rep, std::vector<FoundFile>& found, std::set<juce::int64>& goneNow)
 {
     {
         std::scoped_lock lock(folderMutex);
@@ -272,8 +277,9 @@ void Scanner::scanRoot(const Root& root, ScanReport& rep)
         else
         {
             ++rep.added;
-            pendingWrites.push_back([this, id = root.id, vol = root.volumeId, rel, relToRoot, file, size, mtime] {
-                db.upsertFile(id, { vol, rel }, folderOf(relToRoot), file.getFileName(), size, mtime, true);
+            pendingWrites.push_back([this, &found, id = root.id, vol = root.volumeId, rel, relToRoot, file, size, mtime] {
+                const auto sampleId = db.upsertFile(id, { vol, rel }, folderOf(relToRoot), file.getFileName(), size, mtime, true);
+                found.push_back({ sampleId, size, mtime, file.getFileName(), file });
             });
         }
         if (pendingWrites.size() >= 500)
@@ -286,11 +292,68 @@ void Scanner::scanRoot(const Root& root, ScanReport& rep)
         if (k.status != SampleStatus::missing)
             gone.push_back(k.id);
     rep.missing += static_cast<int>(gone.size());
+    goneNow.insert(gone.begin(), gone.end());
     rep.reappeared += static_cast<int>(reappeared.size());
     if (! gone.empty())
         db.markMissing(gone);
     if (! reappeared.empty())
         db.markPresent(reappeared);
+}
+
+void Scanner::reconcileMoves(const std::vector<FoundFile>& found, const std::set<juce::int64>& goneNow, ScanReport& rep)
+{
+    if (found.empty())
+        return;
+    auto missing = db.missingBySize();
+    if (missing.empty())
+        return;
+    std::set<juce::int64> taken;
+    for (const auto& f : found)
+    {
+        if (stopFlag)
+            return;
+        const auto [first, last] = missing.equal_range(f.size);
+        if (first == last)
+            continue;
+        juce::String hash;
+        bool hashed = false;
+        juce::int64 match = 0;
+        int best = 0;
+        for (auto it = first; it != last; ++it)
+        {
+            const auto& m = it->second;
+            if (taken.count(m.id) != 0)
+                continue;
+            if (m.file != juce::File() && m.file.existsAsFile())
+                continue; // it is there after all (back since the walk): this file is a copy, not a move
+            int score = 0;
+            if (m.hash.isNotEmpty())
+            {
+                if (! hashed)
+                {
+                    hash = fingerprint(f.file);
+                    hashed = true;
+                }
+                if (hash.isNotEmpty() && hash == m.hash)
+                    score = m.name == f.name ? 3 : 2;
+            }
+            else if (m.name == f.name && m.mtime == f.mtime)
+                score = 1;
+            if (score > best)
+            {
+                best = score;
+                match = m.id;
+            }
+        }
+        if (match != 0 && db.relocate(match, f.id))
+        {
+            taken.insert(match);
+            ++rep.moved;
+            --rep.added;
+            if (goneNow.count(match) != 0)
+                --rep.missing;
+        }
+    }
 }
 
 void Scanner::enqueuePending()

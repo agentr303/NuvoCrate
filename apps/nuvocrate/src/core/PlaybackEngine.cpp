@@ -441,7 +441,7 @@ void PlaybackEngine::renderVoice(Voice& v, int index, const ClockSegment& seg, f
     const bool silenced = isLayer && (v.settings.muted || (anySolo && ! v.settings.solo));
     const float panL = std::cos((v.settings.pan + 1.0f) * juce::MathConstants<float>::pi * 0.25f) * juce::MathConstants<float>::sqrt2;
     const float panR = std::sin((v.settings.pan + 1.0f) * juce::MathConstants<float>::pi * 0.25f) * juce::MathConstants<float>::sqrt2;
-    const float gain = silenced ? 0.0f : v.settings.gain;
+    const float gain = silenced ? 0.0f : v.settings.gain * (levelMatch.load(std::memory_order_relaxed) ? v.source->levelGain : 1.0f);
     const float smooth = 1.0f - std::exp(-1.0f / (static_cast<float>(seg.outputRate) * juce::jmax(0.5f, v.settings.fadeMs) * 0.001f));
 
     const bool loop = r.loop && v.settings.loop;
@@ -495,7 +495,8 @@ void PlaybackEngine::renderVoice(Voice& v, int index, const ClockSegment& seg, f
                 v.finished = true;
                 break;
             }
-            lastPos = static_cast<float>(idx / len);
+            const double head = v.source->headFraction;
+            lastPos = static_cast<float>(head + (1.0 - head) * idx / len);
             v.sliceGain = 1.0f;
         }
         const float g = gain * v.sliceGain;
@@ -562,7 +563,9 @@ bool PlaybackEngine::renderLayersToFiles(double beats, const juce::File& mixFile
         const auto src = source(layer);
         if (src == nullptr)
             continue;
-        const auto s = settings(layer);
+        auto s = settings(layer);
+        if (levelMatch.load())
+            s.gain *= src->levelGain;
         const auto rendered = nuvo::analysis::renderForPlayback(src->audio, requestFor(layer));
         juce::AudioBuffer<float> lane(2, length);
         lane.clear();

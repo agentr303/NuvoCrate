@@ -163,6 +163,21 @@ public:
     void markMissing(const std::vector<juce::int64>& ids);
     void requestReanalysis(juce::int64 id); // analysed again on the next pass
     void markPresent(const std::vector<juce::int64>& ids);
+    // Samples marked missing, by size: what a moved or renamed file is matched against (Scanner::reconcileMoves).
+    // `file` is where it used to be (juce::File() when its drive is not connected).
+    struct MissingFile
+    {
+        juce::int64 id = 0, size = 0, mtime = 0;
+        juce::String name, hash;
+        juce::File file;
+    };
+    std::multimap<juce::int64, MissingFile> missingBySize();
+    // A file found at a new path is one that went missing: the old row takes the new path and keeps everything on it
+    // (tags, rating, favourite, collections, pins, play history, readings), and the row just made for the new path is
+    // dropped. If the new name or folders read differently (another tempo, key or tags in the name), the sample is
+    // analysed again; user data is kept either way. Returns false, changing nothing, unless `oldId` is missing and
+    // `newId` is a new, not yet analysed row.
+    bool relocate(juce::int64 oldId, juce::int64 newId);
     // Ids waiting for analysis (pending, or analysed by an older version), new folders first.
     std::vector<juce::int64> pendingAnalysis(int limit = 1000000);
     // Analysed samples still without a duplicate hash (libraries from before v3), and storing those hashes.

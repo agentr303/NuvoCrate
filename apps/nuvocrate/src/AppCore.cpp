@@ -46,10 +46,11 @@ void AppCore::loadVoice(int voice, const SampleRow& row, bool start)
 {
     const int id = ++requestIds[static_cast<std::size_t>(voice)];
     auto flag = alive;
-    loader.addJob([this, flag, voice, row, start, id] {
+    const bool trimHead = session.settings().startAtFirstSound;
+    loader.addJob([this, flag, voice, row, start, id, trimHead] {
         juce::AudioFormatManager fm;
         fm.registerBasicFormats();
-        auto src = loadSource(fm, row);
+        auto src = loadSource(fm, row, trimHead);
         juce::MessageManager::callAsync([this, flag, voice, id, start, src] {
             if (! flag->load() || requestIds[static_cast<std::size_t>(voice)] != id)
                 return;

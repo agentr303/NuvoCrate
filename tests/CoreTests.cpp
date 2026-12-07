@@ -727,3 +727,173 @@ TEST("library: duplicates are byte-identical files only, and leave the list when
     CHECK(lib.db.query(f).empty());
     scanner.stop();
 }
+
+TEST("library: a moved or renamed file keeps its tags, rating, collections and readings")
+{
+    TempLibrary lib;
+    Scanner scanner(lib.db, 2);
+    scanner.start();
+    scanner.addRoot(lib.root);
+    lib.scan(scanner);
+    CHECK(lib.db.countAll() == 6);
+
+    auto keys = lib.byName("Keys_Eb_120bpm.wav");
+    lib.db.setRating(keys.id, 5);
+    lib.db.setFavourite(keys.id, true);
+    lib.db.addTag(keys.id, "Warm");
+    lib.db.pinBpm(keys.id, 60.0);
+    const auto set = lib.db.createCollection("Set", 0xff8a7cff);
+    lib.db.addToCollection(set, keys.id);
+    const auto noise = lib.byName("Noise_Hit.wav");
+    lib.db.setRating(noise.id, 3);
+
+    // A rename in place, whose name reads the same (no tempo, key or tag in the new word): kept as it was, not
+    // analysed again.
+    const int analysedBefore = scanner.progress().analysedThisSession;
+    CHECK(noise.file.moveFileTo(noise.file.getSiblingFile("Noise_Hit_old.wav")));
+    scanner.rescanNow();
+    lib.scan(scanner);
+    auto rep = scanner.lastReport();
+    CHECK_MSG(rep.moved == 1 && rep.added == 0 && rep.missing == 0,
+              "moved " + juce::String(rep.moved) + ", added " + juce::String(rep.added) + ", missing " + juce::String(rep.missing));
+    const auto renamed = lib.byName("Noise_Hit_old.wav");
+    CHECK(renamed.id == noise.id && renamed.rating == 3 && renamed.status == SampleStatus::ok);
+    CHECK(lib.byName("Noise_Hit.wav").id == 0);
+    CHECK(scanner.progress().analysedThisSession == analysedBefore);
+    CHECK(lib.db.countAll() == 6);
+
+    // A pack moved to another folder: the same row at the new path, with everything on it.
+    const auto dest = lib.root.getChildFile("Moved Pack/Keys_Eb_120bpm.wav");
+    dest.getParentDirectory().createDirectory();
+    CHECK(keys.file.moveFileTo(dest));
+    scanner.rescanNow();
+    lib.scan(scanner);
+    rep = scanner.lastReport();
+    CHECK(rep.moved == 1 && rep.added == 0 && rep.missing == 0);
+    const auto moved = lib.byName("Keys_Eb_120bpm.wav");
+    CHECK(moved.id == keys.id);
+    CHECK(moved.folder == "Moved Pack");
+    CHECK(moved.file == dest);
+    CHECK(moved.rating == 5 && moved.favourite);
+    CHECK(moved.status == SampleStatus::ok);
+    CHECK_NEAR(moved.bpm, 60.0, 1e-9); // the pin
+    const auto d = lib.db.detail(moved.id);
+    CHECK(d && d->userTags.contains("Warm") && d->collections.size() == 1);
+    CHECK(lib.db.countAll() == 6);
+    // Found by its new folder's name in search, and no longer by the old one's row.
+    Filter f;
+    f.text = "Moved";
+    const auto hits = lib.db.query(f);
+    CHECK(hits.size() == 1 && hits[0].id == keys.id);
+
+    // A copy while the original is still there is a new sample, not a move.
+    CHECK(dest.copyFileTo(lib.root.getChildFile("Keys/Keys_Eb_120bpm.wav")));
+    scanner.rescanNow();
+    lib.scan(scanner);
+    CHECK(scanner.lastReport().moved == 0);
+    CHECK(lib.db.countAll() == 7);
+
+    // Different content of the same size and name is not taken for the missing file.
+    const auto bass = lib.byName("Bass_Shot_C2.wav");
+    lib.db.setRating(bass.id, 2);
+    juce::MemoryBlock bytes;
+    CHECK(bass.file.loadFileAsData(bytes));
+    CHECK(bass.file.deleteFile());
+    static_cast<char*>(bytes.getData())[bytes.getSize() - 1] ^= 0x55; // last sample byte changed
+    const auto other = lib.root.getChildFile("Other/Bass_Shot_C2.wav");
+    other.getParentDirectory().createDirectory();
+    CHECK(other.replaceWithData(bytes.getData(), bytes.getSize()));
+    scanner.rescanNow();
+    lib.scan(scanner);
+    CHECK(scanner.lastReport().moved == 0);
+    CHECK(lib.byName("Bass_Shot_C2.wav").id != bass.id);
+    scanner.stop();
+}
+
+TEST("players: a one-shot starts at its first sound; every sample gets a level-match gain")
+{
+    juce::TemporaryFile dir("nc-load-test");
+    const double rate = 48000.0;
+    const auto hit = nctest::noiseHit(0.3, rate);
+    juce::AudioBuffer<float> padded(1, hit.getNumSamples() + 9600); // 200 ms of silence first
+    padded.clear();
+    padded.copyFrom(0, 9600, hit, 0, 0, hit.getNumSamples());
+    const auto file = dir.getFile().getChildFile("Hit.wav");
+    writeWav(file, padded, rate);
+
+    juce::AudioFormatManager fm;
+    fm.registerBasicFormats();
+    SampleRow row;
+    row.id = 1;
+    row.file = file;
+    row.type = static_cast<int>(nuvo::analysis::SampleType::oneShot);
+    const auto trimmed = loadSource(fm, row, true);
+    const auto whole = loadSource(fm, row, false);
+    CHECK(trimmed != nullptr && whole != nullptr);
+    if (trimmed && whole)
+    {
+        CHECK(whole->audio.getNumSamples() == padded.getNumSamples() && whole->headFraction == 0.0);
+        CHECK_NEAR(padded.getNumSamples() - trimmed->audio.getNumSamples(), 9600 - 48, 2);
+        CHECK_NEAR(trimmed->headFraction, (9600.0 - 48.0) / padded.getNumSamples(), 1e-4);
+        CHECK(std::abs(trimmed->audio.getSample(0, 0)) < 1e-6f); // the fade in starts from silence
+        CHECK(trimmed->levelGain > 0.0f && trimmed->levelGain != 1.0f);
+    }
+    // A loop keeps its start: it is placed on the bar.
+    row.type = static_cast<int>(nuvo::analysis::SampleType::loop);
+    row.bpm = 120.0;
+    row.bars = 1.0;
+    const auto loop = loadSource(fm, row, true);
+    CHECK(loop != nullptr && loop->audio.getNumSamples() == padded.getNumSamples() && loop->headFraction == 0.0);
+    dir.getFile().deleteRecursively();
+}
+
+TEST("players: LEVEL MATCH scales what plays, and leaves the preview's DRAG at the file's level")
+{
+    PlaybackEngine engine;
+    PlaybackEngine::Target t;
+    t.rate = 48000.0;
+    t.sessionKey = -1;
+    engine.setTarget(t);
+    engine.setQuantise(Quantise::off);
+    auto src = std::make_shared<SourceAudio>();
+    src->audio = nctest::noiseHit(0.5, 48000.0);
+    src->audio.setSize(2, src->audio.getNumSamples(), true);
+    src->audio.copyFrom(1, 0, src->audio, 0, 0, src->audio.getNumSamples());
+    src->rate = 48000.0;
+    src->levelGain = 0.25f;
+    engine.load(0, src, true);
+    CHECK(engine.waitForRenders(5000));
+
+    const auto peakOf = [&](bool match) {
+        engine.setLevelMatch(match);
+        engine.start(0);
+        std::vector<float> buf(10 * 4800, 0.0f);
+        std::array<float*, 10> out {};
+        for (int c = 0; c < 10; ++c)
+            out[static_cast<std::size_t>(c)] = buf.data() + c * 4800;
+        ClockSegment seg;
+        seg.beatsPerFrame = 120.0 / 60.0 / 48000.0;
+        seg.outputRate = 48000.0;
+        engine.render(seg, out.data(), 4800, true, false);
+        float peak = 0.0f;
+        for (int i = 0; i < 4800; ++i)
+            peak = std::max(peak, std::abs(out[0][i]));
+        return peak;
+    };
+    const float plain = peakOf(false), matched = peakOf(true);
+    CHECK(plain > 0.1f);
+    CHECK_NEAR(matched / plain, 0.25, 0.01);
+
+    juce::TemporaryFile wav(".wav");
+    CHECK(engine.renderVoiceToFile(0, wav.getFile()));
+    juce::AudioFormatManager fm;
+    fm.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> reader(fm.createReaderFor(wav.getFile()));
+    CHECK(reader != nullptr);
+    if (reader)
+    {
+        juce::AudioBuffer<float> back(2, static_cast<int>(reader->lengthInSamples));
+        reader->read(&back, 0, back.getNumSamples(), 0, true, true);
+        CHECK_NEAR(back.getMagnitude(0, 0, back.getNumSamples()), src->audio.getMagnitude(0, 0, src->audio.getNumSamples()), 0.01);
+    }
+}

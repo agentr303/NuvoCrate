@@ -513,6 +513,83 @@ void LibraryDatabase::markPresent(const std::vector<juce::int64>& ids)
     bump();
 }
 
+std::multimap<juce::int64, LibraryDatabase::MissingFile> LibraryDatabase::missingBySize()
+{
+    std::scoped_lock lock(mutex);
+    std::multimap<juce::int64, MissingFile> out;
+    Stmt s(db, "SELECT id, size, mtime, name, hash, volume_id, rel_path FROM samples WHERE status=3");
+    while (s.step())
+    {
+        MissingFile m;
+        m.id = s.i64(0);
+        m.size = s.i64(1);
+        m.mtime = s.i64(2);
+        m.name = s.text(3);
+        m.hash = s.text(4);
+        m.file = resolve(s.i64(5), s.text(6));
+        out.emplace(m.size, m);
+    }
+    return out;
+}
+
+namespace
+{
+bool sameHints(const nuvo::analysis::SampleHints& a, const nuvo::analysis::SampleHints& b)
+{
+    const bool sameKey = a.key.has_value() == b.key.has_value()
+                         && (! a.key || (a.key->tonic == b.key->tonic && a.key->minor == b.key->minor && a.key->explicitMode == b.key->explicitMode));
+    return a.bpm == b.bpm && a.bpmMarked == b.bpmMarked && a.bars == b.bars && a.type == b.type && sameKey && a.tags == b.tags;
+}
+} // namespace
+
+bool LibraryDatabase::relocate(juce::int64 oldId, juce::int64 newId)
+{
+    std::scoped_lock lock(mutex);
+    if (oldId == newId)
+        return false;
+    juce::int64 volumeId = 0, rootId = 0, size = 0, mtime = 0;
+    juce::String relPath, folder, name;
+    {
+        Stmt q(db, "SELECT volume_id, rel_path, root_id, folder, name, size, mtime FROM samples WHERE id=? AND version=0 AND status=0");
+        q.bind(1, newId);
+        if (! q.step())
+            return false;
+        volumeId = q.i64(0);
+        relPath = q.text(1);
+        rootId = q.i64(2);
+        folder = q.text(3);
+        name = q.text(4);
+        size = q.i64(5);
+        mtime = q.i64(6);
+    }
+    juce::String oldFolder, oldName;
+    {
+        Stmt q(db, "SELECT folder, name FROM samples WHERE id=? AND status=3");
+        q.bind(1, oldId);
+        if (! q.step())
+            return false;
+        oldFolder = q.text(0);
+        oldName = q.text(1);
+    }
+    const bool reread = ! sameHints(nuvo::analysis::parseHints(oldName, oldFolder), nuvo::analysis::parseHints(name, folder));
+    bool ok = true;
+    transaction([&] {
+        Stmt f(db, "DELETE FROM samples_fts WHERE rowid=?");
+        f.bind(1, newId).run();
+        Stmt d(db, "DELETE FROM samples WHERE id=?");
+        ok = d.bind(1, newId).run();
+        if (! ok)
+            return;
+        Stmt u(db, reread ? "UPDATE samples SET volume_id=?, rel_path=?, root_id=?, folder=?, name=?, size=?, mtime=?, status=0, version=0 WHERE id=?"
+                          : "UPDATE samples SET volume_id=?, rel_path=?, root_id=?, folder=?, name=?, size=?, mtime=?, "
+                            "status=CASE WHEN version>0 AND error IS NULL THEN 1 WHEN version>0 THEN 2 ELSE 0 END WHERE id=?");
+        ok = u.bind(1, volumeId).bind(2, relPath).bind(3, rootId).bind(4, folder).bind(5, name).bind(6, size).bind(7, mtime).bind(8, oldId).run();
+        refreshFts(oldId);
+    });
+    bump();
+    return ok;
+}
+
 void LibraryDatabase::requestReanalysis(juce::int64 id)
 {
     std::scoped_lock lock(mutex);

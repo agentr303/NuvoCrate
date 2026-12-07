@@ -80,9 +80,23 @@ SettingsPanel::SettingsPanel(AppCore& c)
         core.session.settings().monitorInApp = monitor->getToggleState();
         core.session.settingsChanged();
     };
+    levelMatch = makeKey(*this, keys, "LEVEL MATCH", "Play every sample at about the same loudness, so you choose by sound and not by level. Dragged files keep their own level.");
+    levelMatch->setClickingTogglesState(true);
+    levelMatch->setToggleState(core.session.settings().levelMatch, juce::dontSendNotification);
+    levelMatch->onClick = [this] {
+        core.session.settings().levelMatch = levelMatch->getToggleState();
+        core.session.settingsChanged();
+    };
+    firstSound = makeKey(*this, keys, "START AT SOUND", "One-shots start at their first sound, skipping any silence before it (also in what DRAG renders, so the hit lands on the grid). Loops always start on the bar.");
+    firstSound->setClickingTogglesState(true);
+    firstSound->setToggleState(core.session.settings().startAtFirstSound, juce::dontSendNotification);
+    firstSound->onClick = [this] {
+        core.session.settings().startAtFirstSound = firstSound->getToggleState();
+        core.session.settingsChanged();
+    };
     addAndMakeVisible(audio);
     refresh();
-    setSize(760, 600);
+    setSize(760, 670);
 }
 
 void SettingsPanel::refresh()
@@ -117,6 +131,7 @@ void SettingsPanel::paint(juce::Graphics& g)
     for (auto [area, title, sub] : { std::tuple { foldersArea, "FOLDERS", "read only: NuvoCrate never moves, renames or changes your files" },
                                      std::tuple { audioArea, "AUDIO", "the app's own output: used when no DAW is linked" },
                                      std::tuple { analysisArea, "ANALYSIS", "the tempo range loops are read in (a loop at 70 can also be 140)" },
+                                     std::tuple { previewArea, "PREVIEW", "how samples play while you browse" },
                                      std::tuple { renderArea, "RENDERS", "" },
                                      std::tuple { linkArea, "LINK", "" } })
     {
@@ -157,7 +172,7 @@ juce::String SettingsPanel::scanSummary() const
         return "Not scanned yet";
     juce::String s = "Last scan " + rep.finished.toString(false, true, true, true) + ": " + juce::String(rep.files) + " files in "
                      + juce::String(rep.folders) + " folder" + (rep.folders == 1 ? "" : "s") + ", ";
-    if (rep.added + rep.changed + rep.missing + rep.reappeared == 0)
+    if (rep.added + rep.changed + rep.missing + rep.reappeared + rep.moved == 0)
         s << "nothing new";
     else
     {
@@ -166,6 +181,7 @@ juce::String SettingsPanel::scanSummary() const
         if (rep.changed > 0) parts.add(juce::String(rep.changed) + " changed");
         if (rep.missing > 0) parts.add(juce::String(rep.missing) + " missing");
         if (rep.reappeared > 0) parts.add(juce::String(rep.reappeared) + " back");
+        if (rep.moved > 0) parts.add(juce::String(rep.moved) + " moved or renamed");
         s << parts.joinIntoString(", ");
     }
     s << " (" << juce::String(rep.seconds, rep.seconds < 10 ? 2 : 0) << " s)";
@@ -213,6 +229,14 @@ void SettingsPanel::resized()
     linkArea = row;
     range.setBounds(analysisArea.reduced(8, 0).withTrimmedTop(26).withHeight(theme::keyHeight + 2).withWidth(range.idealWidth() + 4));
     monitor->setBounds(linkArea.reduced(8, 0).withTrimmedTop(26).withHeight(theme::keyHeight).removeFromRight(130));
+    r.removeFromTop(6);
+    previewArea = r.removeFromTop(64);
+    {
+        auto c = previewArea.reduced(8, 0).withTrimmedTop(26).withHeight(theme::keyHeight);
+        levelMatch->setBounds(c.removeFromLeft(110));
+        c.removeFromLeft(4);
+        firstSound->setBounds(c.removeFromLeft(130));
+    }
     r.removeFromTop(6);
     renderArea = r.removeFromTop(84);
     {

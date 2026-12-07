@@ -1,5 +1,7 @@
 #include "Session.h"
 
+#include <nuvo/analysis/Loudness.h>
+
 #include <nuvo/analysis/SampleFile.h>
 #include <nuvo/analysis/rk/KeyTypes.h>
 
@@ -14,6 +16,8 @@ juce::var Settings::toVar() const
     o->setProperty("syncTempo", syncTempo);
     o->setProperty("followKey", followKey);
     o->setProperty("monitorInApp", monitorInApp);
+    o->setProperty("levelMatch", levelMatch);
+    o->setProperty("startAtFirstSound", startAtFirstSound);
     o->setProperty("quantise", quantise);
     o->setProperty("tempoRangeLow", tempoRangeLow);
     o->setProperty("layerBars", layerBars);
@@ -34,6 +38,8 @@ Settings Settings::fromVar(const juce::var& v)
     s.syncTempo = v.getProperty("syncTempo", true);
     s.followKey = v.getProperty("followKey", true);
     s.monitorInApp = v.getProperty("monitorInApp", false);
+    s.levelMatch = v.getProperty("levelMatch", true);
+    s.startAtFirstSound = v.getProperty("startAtFirstSound", true);
     s.quantise = juce::jlimit(0, 2, static_cast<int>(v.getProperty("quantise", 2)));
     s.tempoRangeLow = juce::jlimit(60.0, 120.0, static_cast<double>(v.getProperty("tempoRangeLow", 88.0)));
     s.layerBars = juce::jlimit(1, 16, static_cast<int>(v.getProperty("layerBars", 4)));
@@ -45,7 +51,7 @@ Settings Settings::fromVar(const juce::var& v)
     return s;
 }
 
-std::shared_ptr<const SourceAudio> loadSource(juce::AudioFormatManager& formats, const SampleRow& row)
+std::shared_ptr<const SourceAudio> loadSource(juce::AudioFormatManager& formats, const SampleRow& row, bool startAtFirstSound)
 {
     if (! row.online || ! row.file.existsAsFile())
         return nullptr;
@@ -68,6 +74,26 @@ std::shared_ptr<const SourceAudio> loadSource(juce::AudioFormatManager& formats,
     s->chord = row.chord;
     s->name = row.name;
     s->sampleId = row.id;
+
+    // A one-shot starts at its first sound (a loop keeps its start: it is placed on the DAW's bar). The cut has a
+    // short fade in, over the preroll, so it can't click.
+    if (startAtFirstSound && s->bpm <= 0.0)
+    {
+        const int head = nuvo::analysis::firstSoundSample(s->audio, s->rate);
+        const int total = s->audio.getNumSamples();
+        if (head > 0 && head < total - 1)
+        {
+            juce::AudioBuffer<float> cut(s->audio.getNumChannels(), total - head);
+            for (int c = 0; c < cut.getNumChannels(); ++c)
+                cut.copyFrom(c, 0, s->audio, c, head, total - head);
+            const int fade = juce::jmin(cut.getNumSamples(), static_cast<int>(std::lround(0.001 * s->rate)));
+            if (fade > 1)
+                cut.applyGainRamp(0, fade, 0.0f, 1.0f);
+            s->audio = std::move(cut);
+            s->headFraction = static_cast<double>(head) / total;
+        }
+    }
+    s->levelGain = nuvo::analysis::levelMatchGain(nuvo::analysis::measureLoudness(s->audio, s->rate), s->bpm > 0.0);
     return s;
 }
 
@@ -99,6 +125,7 @@ void Session::saveSettings() const
 void Session::settingsChanged()
 {
     engine.setQuantise(static_cast<Quantise>(current.quantise));
+    engine.setLevelMatch(current.levelMatch);
     appBpm = current.bpm;
     update();
     saveSettings();

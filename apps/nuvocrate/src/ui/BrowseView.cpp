@@ -1054,7 +1054,7 @@ PreviewPanel::PreviewPanel(BrowseView& o) : Module("PREVIEW"), owner(o)
         {
             juce::AudioFormatManager fm;
             fm.registerBasicFormats();
-            auto src = loadSource(fm, *shown);
+            auto src = loadSource(fm, *shown, owner.core.session.settings().startAtFirstSound);
             if (src == nullptr)
                 return {};
             owner.core.engine.load(0, src, false);

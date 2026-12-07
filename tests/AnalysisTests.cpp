@@ -5,6 +5,7 @@
 
 #include <juce_audio_formats/juce_audio_formats.h>
 
+#include <nuvo/analysis/Loudness.h>
 #include <nuvo/analysis/PlaybackRender.h>
 #include <nuvo/analysis/SampleFile.h>
 #include <nuvo/analysis/rk/KeyTypes.h>
@@ -434,4 +435,104 @@ TEST("loop phase: a loop file starts on its bar, whatever hits first")
             CHECK_MSG(info.type == SampleType::loop, juce::String(bpm));
             CHECK_MSG(info.beatOneSeconds == 0.0, juce::String(bpm) + " BPM: " + juce::String(info.beatOneSeconds * 1000.0, 1) + " ms");
         }
+}
+
+// ---- Loudness and first sound ----------------------------------------------------------------------------------------
+namespace
+{
+juce::AudioBuffer<float> sine(double hz, float amp, double seconds, double rate, int channels = 2)
+{
+    juce::AudioBuffer<float> b(channels, static_cast<int>(seconds * rate));
+    for (int c = 0; c < channels; ++c)
+        for (int i = 0; i < b.getNumSamples(); ++i)
+            b.setSample(c, i, amp * static_cast<float>(std::sin(2.0 * juce::MathConstants<double>::pi * hz * i / rate)));
+    return b;
+}
+} // namespace
+
+TEST("loudness: BS.1770 readings of reference sines")
+{
+    // A 997 Hz sine at full scale in both channels reads 0 LUFS (EBU Tech 3341); at -20 dBFS, -20 LUFS.
+    for (double rate : { 44100.0, 48000.0, 96000.0 })
+    {
+        const auto full = measureLoudness(sine(997.0, 1.0f, 5.0, rate), rate);
+        CHECK_NEAR(full.integrated, 0.0, 0.15);
+        CHECK_NEAR(full.maxMomentary, 0.0, 0.15);
+        CHECK_NEAR(measureLoudness(sine(997.0, 0.1f, 5.0, rate), rate).integrated, -20.0, 0.15);
+    }
+    // Mono is dual mono: the same as the stereo file.
+    CHECK_NEAR(measureLoudness(sine(997.0, 0.1f, 5.0, 48000.0, 1), 48000.0).integrated, -20.0, 0.15);
+    // One channel only: 3 dB down.
+    auto left = sine(997.0, 0.1f, 5.0, 48000.0);
+    left.clear(1, 0, left.getNumSamples());
+    CHECK_NEAR(measureLoudness(left, 48000.0).integrated, -23.01, 0.15);
+    // The gate: two seconds of tone and eight of near silence read as the tone. The 17 blocks inside the tone and the
+    // three that overlap its end (75, 50, 25 % tone) pass the gates: 10 log10(18.5 / 20) below the tone.
+    auto gated = sine(997.0, 0.1f, 10.0, 48000.0);
+    gated.applyGain(96000, gated.getNumSamples() - 96000, 0.0001f);
+    CHECK_NEAR(measureLoudness(gated, 48000.0).integrated, -20.0 + 10.0 * std::log10(18.5 / 20.0), 0.05);
+    // Silence.
+    juce::AudioBuffer<float> silent(2, 48000);
+    silent.clear();
+    CHECK(measureLoudness(silent, 48000.0).integrated <= -100.0);
+    CHECK(levelMatchGain(measureLoudness(silent, 48000.0), true) == 1.0f);
+}
+
+TEST("loudness: level matching brings loud and quiet to the same level, within the peak ceiling")
+{
+    const double rate = 44100.0;
+    auto loud = nctest::drumLoop(124.0, 2, rate);
+    loud.applyGain(0.9f / loud.getMagnitude(0, loud.getNumSamples()));
+    auto quiet = loud;
+    quiet.applyGain(0.1f); // -20 dB
+    const auto rl = measureLoudness(loud, rate), rq = measureLoudness(quiet, rate);
+    CHECK_NEAR(rl.integrated - rq.integrated, 20.0, 0.05);
+    // A low target, so the quiet one can be raised without reaching the ceiling.
+    const float gl = levelMatchGain(rl, true, -30.0), gq = levelMatchGain(rq, true, -30.0);
+    CHECK_NEAR(rl.integrated + 20.0 * std::log10(gl), -30.0, 0.05);
+    CHECK_NEAR(rq.integrated + 20.0 * std::log10(gq), -30.0, 0.05);
+    // A boost stops where the peak reaches -1 dBFS: peak at -6.9 dBFS, asked for 10 dB more.
+    auto half = loud;
+    half.applyGain(0.5f);
+    const auto rh2 = measureLoudness(half, rate);
+    const float g = levelMatchGain(rh2, true, rh2.integrated + 10.0);
+    CHECK(g > 1.0f);
+    CHECK_NEAR(20.0 * std::log10(rh2.peak * g), -1.0, 0.01);
+    // Never more than +12 dB.
+    auto faint = loud;
+    faint.applyGain(0.001f);
+    CHECK(levelMatchGain(measureLoudness(faint, rate), true, 0.0, 100.0) <= std::pow(10.0f, 12.0f / 20.0f) + 1e-4f);
+    // A one-shot is matched by its loudest moment, not by its tail.
+    const auto hit = nctest::pitchedHit(48.0, 2.0, rate, 6.0);
+    const auto rh = measureLoudness(hit, rate);
+    CHECK(rh.maxMomentary > rh.integrated);
+    CHECK_NEAR(rh.maxMomentary + 20.0 * std::log10(levelMatchGain(rh, false, -25.0)), -25.0, 0.05);
+}
+
+TEST("loudness: a one-shot's first sound")
+{
+    const double rate = 48000.0;
+    const auto hit = nctest::noiseHit(0.3, rate);
+    juce::AudioBuffer<float> padded(hit.getNumChannels(), hit.getNumSamples() + 4800);
+    padded.clear();
+    for (int c = 0; c < hit.getNumChannels(); ++c)
+        padded.copyFrom(c, 4800, hit, c, 0, hit.getNumSamples());
+    // 100 ms of silence, less a millisecond of preroll.
+    CHECK_NEAR(firstSoundSample(padded, rate), 4800 - 48, 2);
+    // A hit that starts at once, or after less than 5 ms, is left alone.
+    CHECK(firstSoundSample(hit, rate) == 0);
+    juce::AudioBuffer<float> nudged(hit.getNumChannels(), hit.getNumSamples() + 96);
+    nudged.clear();
+    for (int c = 0; c < hit.getNumChannels(); ++c)
+        nudged.copyFrom(c, 96, hit, c, 0, hit.getNumSamples());
+    CHECK(firstSoundSample(nudged, rate) == 0);
+    // Room noise before the hit (60 dB down) is not the first sound.
+    juce::Random r(5);
+    for (int c = 0; c < padded.getNumChannels(); ++c)
+        for (int i = 0; i < 4800; ++i)
+            padded.setSample(c, i, 0.001f * (r.nextFloat() * 2.0f - 1.0f));
+    CHECK_NEAR(firstSoundSample(padded, rate), 4800 - 48, 2);
+    juce::AudioBuffer<float> silent(2, 1000);
+    silent.clear();
+    CHECK(firstSoundSample(silent, rate) == 0);
 }

@@ -43,6 +43,9 @@ struct SourceAudio
     int chord = -1;
     juce::String name;
     juce::int64 sampleId = 0;
+    float levelGain = 1.0f;     // brings it to the audition loudness (applied while LEVEL MATCH is on)
+    double headFraction = 0.0;  // the share of the file cut from its start (a one-shot starting at its first sound),
+                                // so the position maps back onto the library's waveform
 };
 
 // A run of output frames with one transport state (the caller splits its block where the state changes).
@@ -134,6 +137,10 @@ public:
     [[nodiscard]] Target target() const;
     void setQuantise(Quantise q) { quantise.store(static_cast<int>(q)); }
     void setLayerLengthBeats(double beats) { layerBeats.store(beats); }
+    // LEVEL MATCH: voices play at their source's levelGain. It applies to what you hear and to the layers' renders (the
+    // mix you balanced by ear), not to the preview's DRAG, which keeps the file's own level.
+    void setLevelMatch(bool on) { levelMatch.store(on); }
+    [[nodiscard]] bool levelMatched() const { return levelMatch.load(); }
     void pumpRenders();               // installs finished renders (a message-thread timer calls it)
     bool waitForRenders(int timeoutMs); // tests: until every voice's render is current
 
@@ -195,6 +202,7 @@ private:
     Target currentTarget;
     std::atomic<int> quantise { static_cast<int>(Quantise::bar) };
     std::atomic<double> layerBeats { 16.0 };
+    std::atomic<bool> levelMatch { true };
     bool lastHostPlaying = false;
 
     juce::SpinLock freeLock;

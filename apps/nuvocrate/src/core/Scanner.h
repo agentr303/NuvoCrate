@@ -5,6 +5,8 @@
 //  - A scan thread walks each watched root off the message thread (NuvoDeck DriveWatcher's rule: a sleeping drive must
 //    never freeze the UI), compares size and modification time with the library, adds new files, marks changed ones for
 //    analysis, and marks files that are gone as missing (their tags and ratings are kept for when they come back).
+//    A new file that is a missing one moved or renamed (the same content) takes over the missing row, so it keeps its
+//    tags, ratings, collections and readings, and is not analysed again (reconcileMoves).
 //    It walks again every `rescanSeconds`, and at once after rescanNow().
 //  - Workers (cores - 1) decode and analyse; results go to the library in batches (one transaction a quarter second).
 //    The order: what the browser shows now (prioritise), then new folders, then the rest. The source files are only
@@ -56,6 +58,7 @@ public:
         double seconds = 0.0;
         int folders = 0, files = 0; // watched folders walked, sample files seen
         int added = 0, changed = 0, missing = 0, reappeared = 0;
+        int moved = 0;              // missing files found again at another path (moved or renamed)
         juce::StringArray offline;  // watched folders that could not be reached (drive unplugged, renamed, no access)
     };
     [[nodiscard]] ScanReport lastReport() const;
@@ -71,7 +74,16 @@ public:
 private:
     void scanLoop();
     void workerLoop();
-    void scanRoot(const Root& root, ScanReport& report);
+    struct FoundFile // a file the walk added a row for
+    {
+        juce::int64 id = 0, size = 0, mtime = 0;
+        juce::String name;
+        juce::File file;
+    };
+    void scanRoot(const Root& root, ScanReport& report, std::vector<FoundFile>& found, std::set<juce::int64>& goneNow);
+    // Matches the walk's new files with missing ones: the same content (whole-file hash), preferring the same name; or,
+    // for a missing row that was never hashed, the same name, size and modification time.
+    void reconcileMoves(const std::vector<FoundFile>& found, const std::set<juce::int64>& goneNow, ScanReport& report);
     void enqueuePending();
     void flushResults();
 

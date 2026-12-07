@@ -30,10 +30,11 @@ private:
     juce::ListBox folderList;
     juce::OwnedArray<juce::TextButton> keys;
     juce::TextButton *addFolder = nullptr, *removeFolder = nullptr, *rescan = nullptr, *chooseDrag = nullptr, *clearCache = nullptr,
-                     *exportJson = nullptr, *monitor = nullptr;
+                     *exportJson = nullptr, *monitor = nullptr,
+                     *levelMatch = nullptr, *firstSound = nullptr;
     Tray range { { "70-140", "80-160", "88-176", "100-200" }, 2 };
     juce::AudioDeviceSelectorComponent audio;
     std::unique_ptr<juce::FileChooser> chooser;
-    juce::Rectangle<int> foldersArea, audioArea, analysisArea, renderArea, linkArea;
+    juce::Rectangle<int> foldersArea, audioArea, analysisArea, renderArea, linkArea, previewArea;
 };
 } // namespace nuvocrate
