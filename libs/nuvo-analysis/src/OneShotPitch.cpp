@@ -311,6 +311,21 @@ struct Dyad
     double lower = -1.0, upper = -1.0; // MIDI
 };
 
+// The lowest spectral peak within 10 dB of the strongest, 25 Hz to 1.2 kHz (MIDI); -1: none.
+double lowestPeak(const Spectrum& s)
+{
+    const std::size_t a = s.bin(25.0), b = std::min(s.power.size() - 1, s.bin(1200.0));
+    if (b <= a + 2)
+        return -1.0;
+    const double loudest = *std::max_element(s.power.begin() + static_cast<std::ptrdiff_t>(a), s.power.begin() + static_cast<std::ptrdiff_t>(b));
+    if (loudest <= 0.0)
+        return -1.0;
+    for (std::size_t k = a + 1; k + 1 < b; ++k)
+        if (s.power[k] > s.power[k - 1] && s.power[k] >= s.power[k + 1] && s.power[k] >= 0.1 * loudest)
+            return toMidi(s.peakHz(static_cast<double>(k) * s.binHz, 30.0));
+    return -1.0;
+}
+
 // The lowest of the spectrum's strongest peaks (25 Hz to 2.5 kHz) that is the lower note of two (twoSeries).
 Dyad findDyad(const Spectrum& s, double sampleRate)
 {
@@ -408,6 +423,7 @@ PitchReading trackOneShotPitch(const juce::AudioBuffer<float>& audio, double sam
     if (n - bodyStart >= static_cast<int>(0.15 * sampleRate))
     {
         const auto spectrum = powerSpectrum(mono, static_cast<std::size_t>(bodyStart), static_cast<std::size_t>(n), sampleRate);
+        out.lowest = lowestPeak(spectrum);
         const auto dyad = findDyad(spectrum, sampleRate);
         if (dyad.lower >= 0.0)
         {

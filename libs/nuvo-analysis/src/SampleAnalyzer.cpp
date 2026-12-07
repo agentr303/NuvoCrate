@@ -637,14 +637,30 @@ SampleInfo analyseSample(const juce::AudioBuffer<float>& audio, double sampleRat
         }
         else if (chordHeard)
         {
-            info.chord = key.chord;
-            info.rootMidi = 48.0 + rk::chordRoot(key.chord);
+            // The chord stage knows triads: a minor 7th is read as the major triad on its 3rd (Cm7, C Eb G Bb, as Eb).
+            // A bass a minor 3rd under a major triad, and not in it, names it: the minor 7th on the bass. (The same
+            // reading of a minor triad over a bass a major 3rd down as a major 7th, or over a minor 3rd as a m7b5, lost
+            // more of the library's labelled roots than it found, and is not made.)
+            int chord = key.chord;
+            juce::String name = rk::chordName(chord);
+            if (pitch.lowest >= 0.0 && rk::chordQuality(chord) == rk::ChordQuality::major)
+            {
+                const int bass = pcOf(pitch.lowest);
+                if ((rk::chordRoot(chord) - bass + 12) % 12 == 3)
+                {
+                    chord = rk::chordIndex(bass, rk::ChordQuality::minor);
+                    name = rk::noteName(bass) + "m7";
+                }
+            }
+            const int root = rk::chordRoot(chord);
+            info.chord = chord;
+            info.rootMidi = pitch.lowest >= 0.0 ? std::round(pitch.lowest) + (root - pcOf(pitch.lowest) + 12) % 12 : 48.0 + root;
             // Sure only when the chord's root is also the period its notes share (a major triad's root, two octaves
-            // down): the chord stage alone names the wrong root of a stab two times in three.
-            const bool periodAgrees = pitch.candidate >= 0.0
-                                      && ((static_cast<int>(std::lround(pitch.candidate)) % 12) + 12) % 12 == rk::chordRoot(key.chord);
+            // down): the chord stage alone names the wrong root of a stab two times in three. A bass on the root is
+            // no such check: pads and stabs often stand on their fifth, and their labels name the key.
+            const bool periodAgrees = pitch.candidate >= 0.0 && pcOf(pitch.candidate) == root;
             info.rootConfidence = periodAgrees ? kc : std::min(kc, 0.45);
-            info.keyName = rk::chordName(key.chord);
+            info.keyName = name;
             info.keySource = "chord";
         }
         else if (meta.rootNote >= 0)
@@ -717,9 +733,11 @@ SampleInfo analyseSample(const juce::AudioBuffer<float>& audio, double sampleRat
         {
             const int tonic = info.hints.key->tonic;
             const auto named = [&](int pc) {
-                if (pc == tonic)
-                    return true;
                 const int above = (pc - tonic + 12) % 12;
+                // A drum's pitch is a sweep's end, and its label a rounding of somewhere along it: a semitone off is
+                // the label's looseness, not a disagreement (the inspector still shows both).
+                if (above == 0 || (info.kind == SampleKind::drums && (above == 1 || above == 11)))
+                    return true;
                 return info.hints.key->explicitMode && (above == 7 || above == (info.hints.key->minor ? 3 : 4));
             };
             info.keyDisagrees = two ? ! named(pcOf(info.lowerMidi)) && ! named(pcOf(info.upperMidi)) : ! named(pcOf(info.rootMidi));

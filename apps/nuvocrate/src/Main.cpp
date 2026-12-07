@@ -120,6 +120,19 @@ void writeDemoLibrary(const juce::File& root, bool deep = false)
         power.applyGain(0.5f);
         write("Synth/Stab_Power_D.wav", power);
     }
+    {
+        juce::AudioBuffer<float> kick(2, static_cast<int>(0.6 * rate)); // G1 40 cents flat, named F#: a semitone off
+        double phase = 0.0;
+        for (int i = 0; i < kick.getNumSamples(); ++i)
+        {
+            const double t = i / rate;
+            phase += 2.0 * 3.14159265 * (440.0 * std::pow(2.0, (30.6 - 69.0) / 12.0) + 120.0 * std::exp(-t / 0.01)) / rate;
+            const float v = 0.8f * static_cast<float>(std::sin(phase) * std::min(1.0, t / 0.001) * std::exp(-t * 3.0));
+            kick.setSample(0, i, v);
+            kick.setSample(1, i, v);
+        }
+        write("Drums/Kick_Deep_F#.wav", kick);
+    }
     if (deep)
     {
         write("Drums/Loops/Live/Brushes/Brush_Groove_96bpm_2bars.wav", drums(96.0, 2, 31));

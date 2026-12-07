@@ -335,6 +335,16 @@ Built and tested on Windows (Visual Studio 2026, JUCE 9.0.1). Everything below h
   the right root 39 before -> 43 by the rule -> 49 with the name. A key in a one-shot's name ("Cm", "Ebmaj") no
   longer disagrees with a note of its tonic chord (a "Cm" vocal sung on G fits its key); a bare letter still names
   the note.
+- **Chords from their bass, kicks as tuning (2026-12-08):** the tracker also reports the lowest note heard. The chord
+  stage knows only triads and read a minor 7th as the major triad on its 3rd (Cm7 as Eb); a bass a minor 3rd under a
+  major triad, and not in it, now names the minor 7th (synthetic min7 stabs 9 wrong -> 0; library: 3 labelled roots
+  gained, none lost). The same rule for major 7ths and m7b5 lost more labelled roots than it found and is not made,
+  and a bass on the root does not make a chord's root sure (pads stand on their fifth; labels name the key). A chord's
+  root sits in its bass's octave. Kicks: neither the settled tone nor the sweep's start matches pack labels (they miss
+  by a semitone either way, and several kicks sit a quarter tone between notes), so a drum's root shows its cents in
+  the list ("G1 -40 ct"), a name a semitone off is shown (NAME SAYS) but not flagged, and two or more is flagged (on
+  the library's surely pitched kicks: 24 agree, 11 a semitone off, 8 flagged). Also fixed: the inspector's ROOT
+  never showed its cents (it passed cents where a note was expected).
 - **Schema v2:** waveform, features and onsets live in `sample_data`, out of the rows the browser scans. A v1 → v2
   migration is in `LibraryDatabase::migrate` (no v1 library exists outside tests).
 

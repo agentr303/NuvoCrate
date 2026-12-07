@@ -43,6 +43,9 @@ struct PitchReading
     // Two notes at once: both (`midi` is the root dyadRootIsUpper gives, its confidence 0.75, or 0.5 for the upper);
     // -1: not two notes.
     double lower = -1.0, upper = -1.0;
+    // The lowest note heard (MIDI): the body's lowest spectral peak within 10 dB of its strongest below 1.2 kHz (a
+    // chord's bass, which names it: C under Eb G Bb is Cm7, not Eb). -1: none (a short or quiet sound).
+    double lowest = -1.0;
 };
 
 // The root of two notes: the upper for a fourth, a minor or a major sixth (a fifth or a third turned over), else the

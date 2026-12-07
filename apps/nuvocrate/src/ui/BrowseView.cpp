@@ -992,6 +992,8 @@ void ResultsPanel::paintCell(juce::Graphics& g, int row, int column, int w, int 
                     const auto pcOf = [](double m) { return ((static_cast<int>(std::lround(m)) % 12) + 12) % 12; };
                     if (r.lowerMidi >= 0.0 && pcOf(r.lowerMidi) != pcOf(r.rootMidi)) // two notes, the root on top: "D3/A"
                         t += "/" + rk::noteName(pcOf(r.lowerMidi));
+                    if (r.kind == 1 && std::abs(r.rootMidi - std::round(r.rootMidi)) >= 0.1) // a drum's tuning: "F#1 -40 ct"
+                        t += " " + nuvo::analysis::centsText(r.rootMidi);
                     if (r.rootConfidence < 0.6) // a root to go by, not a sure one
                     {
                         t = "~" + t;
@@ -1513,7 +1515,7 @@ void InspectorPanel::showSample(const std::optional<SampleRow>& row)
         if (r.key >= 0)
             facts.push_back({ "KEY", r.camelot + "  " + r.keyName + (detail->pinnedKey >= 0 ? "  (set by you)" : "  " + detail->keySource + " " + conf(detail->keyConfidence)) });
         if (r.rootMidi >= 0)
-            facts.push_back({ "ROOT", noteText(r.rootMidi) + (std::abs(detail->tuningCents) >= 5 ? "  " + nuvo::analysis::centsText(detail->tuningCents) : juce::String())
+            facts.push_back({ "ROOT", noteText(r.rootMidi) + (std::abs(detail->tuningCents) >= 5 ? "  " + nuvo::analysis::centsText(r.rootMidi) : juce::String())
                                           + (r.key < 0 && detail->keySource.isNotEmpty() ? "  " + detail->keySource : juce::String()) + " " + conf(detail->rootConfidence)
                                           + (detail->rootConfidence < 0.6 ? "  (uncertain)" : juce::String()) });
         if (r.lowerMidi >= 0 && r.upperMidi >= 0)
@@ -1525,10 +1527,13 @@ void InspectorPanel::showSample(const std::optional<SampleRow>& row)
             facts.push_back({ "NOTES", noteText(r.lowerMidi) + " + " + noteText(r.upperMidi) + "  (" + interval + ")" });
         }
         if (r.chord >= 0)
-            facts.push_back({ "CHORD", rk::chordName(r.chord) });
+            facts.push_back({ "CHORD", r.key < 0 && r.keyName.startsWith(rk::chordName(r.chord)) ? r.keyName : rk::chordName(r.chord) }); // "Cm7"
         if (r.hintBpm > 0 && r.bpmDisagrees)
             facts.push_back({ "NAME SAYS", bpmText(r.hintBpm) + " BPM" });
-        if (r.hintKey >= 0 && r.keyDisagrees)
+        const auto pcOf = [](double m) { return ((static_cast<int>(std::lround(m)) % 12) + 12) % 12; };
+        const bool oneShotNote = r.type != 2 && r.key < 0;
+        // A one-shot's name giving another note is shown even when it is no disagreement (a kick a semitone off).
+        if (r.hintKey >= 0 && (r.keyDisagrees || (oneShotNote && r.rootMidi >= 0 && rk::keyTonic(r.hintKey) != pcOf(r.rootMidi))))
             facts.push_back({ "NAME SAYS", r.type != 2 && r.key < 0 ? rk::noteName(rk::keyTonic(r.hintKey)) // a one-shot's note
                                                                     : rk::camelotCode(r.hintKey) + "  " + rk::keyLongName(r.hintKey) });
         if (r.energyRaw > 0)

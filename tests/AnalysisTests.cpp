@@ -374,6 +374,44 @@ TEST("one-shot root: of two notes, the one the name gives; a key's chord note is
     CHECK(analyseSample(eight, rate, "808_Dm.wav").keyDisagrees);
 }
 
+TEST("one-shot root: a minor 7th chord is named from its bass (Cm7 or Cm, never Eb); a root-position triad keeps its root")
+{
+    const double rate = 44100.0;
+    const auto chordOf = [rate](std::vector<int> notes) {
+        juce::AudioBuffer<float> b(1, static_cast<int>(0.8 * rate));
+        b.clear();
+        std::vector<double> saw;
+        for (int h = 1; h <= 10; ++h)
+            saw.push_back(1.0 / h);
+        for (int m : notes)
+            b.addFrom(0, 0, sweptTone(0.8, rate, [m](double) { return hzOf(m); }, saw, 3.0), 0, 0, b.getNumSamples(), 0.25f);
+        return b;
+    };
+    for (int root : { 0, 2, 5, 9 })
+    {
+        const auto info = analyseSample(chordOf({ 48 + root, 51 + root, 55 + root, 58 + root }), rate, "Stab.wav");
+        CHECK_MSG(info.keySource == "chord" && (info.keyName == rk::noteName(root) + "m7" || info.keyName == rk::noteName(root) + "m") && std::lround(info.rootMidi) == 48 + root,
+                  "m7 on " + juce::String(root) + ": " + info.keySource + " " + info.keyName + " " + juce::String(info.rootMidi, 2));
+        const auto major = analyseSample(chordOf({ 48 + root, 52 + root, 55 + root }), rate, "Stab.wav");
+        if (major.keySource == "chord")
+            CHECK_MSG(major.keyName == rk::noteName(root) && std::lround(major.rootMidi) == 48 + root, "major on " + juce::String(root) + ": " + major.keyName);
+    }
+}
+
+TEST("one-shot root: a kick named a semitone off its tone is not flagged, two semitones is")
+{
+    const double rate = 44100.0;
+    auto kick = sweptTone(0.6, rate, [](double t) { return hzOf(31.0) + 120.0 * std::exp(-t / 0.01); }, { 1.0 }, 3.0);
+    auto info = analyseSample(kick, rate, "Kick_G.wav");
+    CHECK_MSG(info.kind == SampleKind::drums && std::abs(info.rootMidi - 31.0) < 0.3 && info.rootConfidence >= 0.6,
+              "kind " + juce::String(static_cast<int>(info.kind)) + " root " + juce::String(info.rootMidi, 2) + " at " + juce::String(info.rootConfidence, 2));
+    CHECK(! info.keyDisagrees);
+    CHECK(! analyseSample(kick, rate, "Kick_F#.wav").keyDisagrees);
+    CHECK(! analyseSample(kick, rate, "Kick_G#.wav").keyDisagrees);
+    CHECK(analyseSample(kick, rate, "Kick_F.wav").keyDisagrees);
+    CHECK(analyseSample(kick, rate, "Bass_F#.wav").keyDisagrees); // a tonal sound's name is its note
+}
+
 // ---- Metadata --------------------------------------------------------------------------------------------------------
 TEST("metadata: a WAV acid chunk's tempo and beats are read and win")
 {
