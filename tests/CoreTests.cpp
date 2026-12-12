@@ -448,10 +448,14 @@ TEST("players: key matching shifts only what does not fit")
     SourceAudio s;
     s.key = rk::keyIndex(9, true); // A minor, 8A
     CHECK(PlaybackEngine::keyShiftFor(s, rk::keyIndex(9, true)) == 0);
-    CHECK(PlaybackEngine::keyShiftFor(s, rk::keyIndex(4, true)) == 0); // E minor, 9A: a neighbour
     CHECK(PlaybackEngine::keyShiftFor(s, rk::keyIndex(0, false)) == 0); // C major, 8B: relative
-    const int shift = PlaybackEngine::keyShiftFor(s, rk::keyIndex(11, true)); // B minor
-    CHECK_MSG(std::abs(shift) <= 6 && shift != 0, juce::String(shift));
+    // A neighbour on the wheel is not a fit: the sample goes to the key itself (or its relative).
+    CHECK(PlaybackEngine::keyShiftFor(s, rk::keyIndex(4, true)) == -5);  // E minor, 9A
+    CHECK(PlaybackEngine::keyShiftFor(s, rk::keyIndex(2, true)) == 5);   // D minor, 7A
+    CHECK(PlaybackEngine::keyShiftFor(s, rk::keyIndex(1, true)) == 4);   // Db minor, 12A (not -1 to Ab minor, 1A)
+    CHECK(PlaybackEngine::keyShiftFor(s, rk::keyIndex(11, true)) == 2);  // B minor
+    CHECK(PlaybackEngine::keyShiftFor(s, rk::keyIndex(1, false)) == 1);  // Db major: to its relative, Bb minor
+    CHECK(PlaybackEngine::keyShiftFor(s, rk::keyIndex(7, false)) == -5); // G major, 9B: to E minor
     s.kind = 1; // drums never shift
     CHECK(PlaybackEngine::keyShiftFor(s, rk::keyIndex(11, true)) == 0);
     SourceAudio shot;

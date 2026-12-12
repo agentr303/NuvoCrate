@@ -1,5 +1,7 @@
 #include "AppCore.h"
 
+#include <nuvo/analysis/rk/KeyTypes.h>
+
 namespace nuvocrate
 {
 AppCore::AppCore(const Options& o) : options(o)
@@ -155,7 +157,7 @@ juce::File AppCore::renderPreviewForDrag()
         suffix << " " << juce::String(t.bpm, 1).trimCharactersAtEnd("0").trimCharactersAtEnd(".") << "bpm";
     const auto st = session.state();
     if (st.key >= 0 && t.followKey)
-        suffix << " " << st.camelot;
+        suffix << " " << rk::camelotCode(st.key) << " " << rk::keyShortName(st.key);
     const auto base = previewRow.name.upToLastOccurrenceOf(".", false, false) + suffix;
     auto file = renderFolder().getNonexistentChildFile(juce::File::createLegalFileName(base), ".wav", false);
     if (! engine.renderVoiceToFile(0, file))

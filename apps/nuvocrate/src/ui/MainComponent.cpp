@@ -4,7 +4,17 @@
 
 namespace nuvocrate
 {
-MainComponent::MainComponent(AppCore& c) : core(c), top(c), browse(c), edit(c)
+namespace
+{
+// The saved look, applied before the look-and-feel and the views are built (they read the theme as they are made).
+AppCore& withSavedLook(AppCore& c)
+{
+    theme::applyLook(c.session.settings().look);
+    return c;
+}
+} // namespace
+
+MainComponent::MainComponent(AppCore& c) : core(withSavedLook(c)), top(c), browse(c), edit(c)
 {
     juce::LookAndFeel::setDefaultLookAndFeel(&lookAndFeel);
     setLookAndFeel(&lookAndFeel);

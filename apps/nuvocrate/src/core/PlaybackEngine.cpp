@@ -84,15 +84,6 @@ inline void readInterpolated(const float* l, const float* r, int len, double idx
 
 double positiveMod(double x, double m) { return m > 0.0 ? x - m * std::floor(x / m) : 0.0; }
 
-bool camelotFits(const juce::String& a, const juce::String& b)
-{
-    if (a.isEmpty() || b.isEmpty())
-        return false;
-    const int na = a.getIntValue(), nb = b.getIntValue();
-    const bool sameRing = a.getLastCharacter() == b.getLastCharacter();
-    const int d = std::abs(na - nb) % 12;
-    return na == nb || (sameRing && (d == 1 || d == 11));
-}
 } // namespace
 
 PlaybackEngine::PlaybackEngine() = default;
@@ -110,10 +101,17 @@ int PlaybackEngine::keyShiftFor(const SourceAudio& s, int sessionKey)
     const auto session = rk::toMusicalKey(sessionKey);
     if (s.key >= 0)
     {
-        const auto camelot = s.camelot.isNotEmpty() ? s.camelot : rk::camelotCode(s.key);
-        if (camelotFits(camelot, session.camelot()))
+        // A keyed sample goes to the session's key or its relative (the same Camelot number), never to a neighbour on
+        // the wheel, even when that is the larger shift: its own mode is kept, so a minor sample goes to the session's
+        // minor (its relative minor when the session is major) and a major one to its major. The key read from the
+        // Camelot code, so a mode (D Dorian, shown as 8B) moves as the major/minor with its notes.
+        auto track = nevo::audio::MusicalKey::parse(s.camelot);
+        if (! track.isValid())
+            track = rk::toMusicalKey(s.key);
+        if (track.camelotNumber() == session.camelotNumber())
             return 0;
-        return nevo::audio::MusicalKey::matchShift(rk::toMusicalKey(s.key), session);
+        const int target = track.minor == session.minor ? session.tonic : session.minor ? session.tonic + 3 : session.tonic - 3;
+        return nevo::audio::MusicalKey::nearest(target - track.tonic);
     }
     const int root = s.chord >= 0 ? rk::chordRoot(s.chord) : s.rootMidi >= 0.0 ? static_cast<int>(std::lround(s.rootMidi)) % 12 : -1;
     if (root < 0)

@@ -1042,14 +1042,13 @@ std::vector<SampleRow> LibraryDatabase::select(const Filter& f, std::vector<juce
     if (f.fitsSession && f.sessionKey >= 0)
     {
         const auto k = rk::toMusicalKey(f.sessionKey);
-        const int n = k.camelotNumber(), m = k.minor ? 1 : 0;
-        const int up = n % 12 + 1, down = (n + 10) % 12 + 1;
+        const int n = k.camelotNumber();
         const auto scale = rk::modeIntervals(k.minor ? rk::Mode::aeolian : rk::Mode::ionian);
         juce::StringArray pcs;
         for (int iv : scale)
             pcs.add(juce::String((k.tonic + iv) % 12));
         sql << " AND ((s.fit_num=0 AND s.root_pc<0)"                                     // key-free: drums, noise, fx
-            << " OR s.fit_num=" << n << " OR (s.fit_minor=" << m << " AND s.fit_num IN (" << up << "," << down << "))"
+            << " OR s.fit_num=" << n                                                       // the key or its relative
             << " OR (s.fit_num=0 AND s.root_pc IN (" << pcs.joinIntoString(",") << ")))";
     }
     if (! f.bars.empty())

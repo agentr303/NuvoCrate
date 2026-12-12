@@ -345,6 +345,17 @@ Built and tested on Windows (Visual Studio 2026, JUCE 9.0.1). Everything below h
   the list ("G1 -40 ct"), a name a semitone off is shown (NAME SAYS) but not flagged, and two or more is flagged (on
   the library's surely pitched kicks: 24 agree, 11 a semitone off, 8 flagged). Also fixed: the inspector's ROOT
   never showed its cents (it passed cents where a note was expected).
+- **Named tempos win, keys match to the key (2026-12-08, analysis version 6):** a tempo in the file name at which the
+  length is a whole number of bars (any number, 3 and 6 included, within 2 % and a quarter of a beat) is taken whatever
+  the beat finder heard; it had been dropped whenever the beat finder's tempo wasn't an octave of it, and it misreads
+  syncopated leads, pads and FX at 3:4, 4:5 or 9:10 of the tempo (2,279 of the library's 6,649 named loops). The beat
+  finder's whole-bar reading comes next (a loop named 93 that is 2 bars at 85 keeps 85, flagged); with neither, the
+  name's tempo as given (tails, song-length stems). An ACID tempo that doesn't make the file's length (a 120 default on
+  a 128 loop) gives way to a name that differs. Library re-run: 2,207 of the 2,250 wrong are now the name's tempo, the
+  43 left are fills and FX with tails where the beat finder's whole bars win; of 600 that were right, none changed.
+  Key matching: a keyed sample fits only the session's key or its relative (the same Camelot number), and otherwise
+  moves to that key in its own mode, even when a neighbour on the wheel is nearer (Am in Dbm: +4, not -1 to Abm);
+  the session key shows its name with its code ("8A Am > 12A Dbm +4").
 - **Schema v2:** waveform, features and onsets live in `sample_data`, out of the rows the browser scans. A v1 → v2
   migration is in `LibraryDatabase::migrate` (no v1 library exists outside tests).
 

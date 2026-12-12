@@ -103,6 +103,43 @@ TEST("loop tempo: the file name settles the octave the tempo range would fold")
     CHECK(wrong.bpmDisagrees);
 }
 
+TEST("loop tempo: a named tempo that makes whole bars of the length beats the beat finder")
+{
+    juce::AudioBuffer<float> none(1, 16);
+    none.clear();
+    // BOS_IEPT_A#m_125_Synth_Lead_Loop_Flash.wav: 15.36 s, 8 bars at 125; the beat finder heard 100 (4:5).
+    auto t = loopTempoFromLength(none, 44100.0, 15.36, 100.0, 125.0, 88.0);
+    CHECK_MSG(std::abs(t.bpm - 125.0) < 1e-6 && t.wholeBars && std::abs(t.beats - 32.0) < 1e-9 && t.source == "file name",
+              juce::String(t.bpm) + " " + t.source);
+    // 3:4 (122 heard as 91.5), and a bar count that is not a power of two (3 bars).
+    t = loopTempoFromLength(none, 44100.0, 3 * 4 * 60.0 / 122.0, 91.5, 122.0, 88.0);
+    CHECK_MSG(std::abs(t.bpm - 122.0) < 1e-6 && std::abs(t.beats - 12.0) < 1e-9 && t.wholeBars, juce::String(t.bpm));
+    // A few ms of tail: still the name, at the length's own tempo.
+    t = loopTempoFromLength(none, 44100.0, 15.36 + 0.01, 0.0, 125.0, 88.0);
+    CHECK(t.source == "file name" && t.wholeBars && std::abs(t.bpm - 125.0) < 0.1);
+    // No whole-bar reading at all (a song-length stem): the name's tempo as given, not the beat finder's.
+    t = loopTempoFromLength(none, 44100.0, 222.79, 95.3, 122.0, 88.0);
+    CHECK_MSG(t.bpm == 122.0 && ! t.wholeBars && t.source == "file name", juce::String(t.bpm));
+    // No name: the beat finder, as before.
+    t = loopTempoFromLength(none, 44100.0, 222.79, 95.3, 0.0, 88.0);
+    CHECK(std::abs(t.bpm - 95.3) < 1e-6 && t.source == "analysis");
+}
+
+TEST("loop tempo: an ACID tempo that doesn't make the length gives way to the name")
+{
+    const double rate = 44100.0;
+    const auto loop = nctest::drumLoop(128.0, 4, rate); // 16 beats at 128
+    EmbeddedMetadata meta;
+    meta.bpm = 120.0; // an ACID chunk left at its default
+    meta.beats = 16.0;
+    meta.loop = true;
+    const auto named = analyseSample(loop, rate, "Arp_128_E.wav", {}, meta);
+    CHECK_MSG(std::abs(named.bpm - 128.0) < 0.5 && named.bpmSource == "file name", juce::String(named.bpm) + " " + named.bpmSource);
+    // When it does make the length, it is the file's own: kept.
+    meta.bpm = 128.0;
+    CHECK(analyseSample(loop, rate, "Arp_128_E.wav", {}, meta).bpmSource == "acid");
+}
+
 TEST("loop or one-shot")
 {
     const double rate = 48000.0;

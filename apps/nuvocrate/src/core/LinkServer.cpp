@@ -334,6 +334,10 @@ void LinkServer::renderInstance(Instance& inst)
 
     const double rate = inst.ring.sampleRate();
     const int latency = inst.ring.latency();
+    // The plugin's SYNC correction: frame f carries host position f - latency - sync (+ plays later). Below 0 it
+    // renders positions the host hasn't reached yet: carried on from its newest snapshot at its tempo (a jump or a start
+    // is then heard up to |sync| late), at most a whole latency ahead.
+    const std::int64_t sync = std::clamp<std::int64_t>(inst.ring.syncOffset(), -latency, static_cast<std::int64_t>(rate));
     const auto& latest = inst.history.back();
     const std::int64_t target = latest.frame + latest.numSamples + latency;
     std::int64_t write = inst.ring.writePos();
@@ -360,7 +364,7 @@ void LinkServer::renderInstance(Instance& inst)
         int done = 0;
         while (done < n)
         {
-            const std::int64_t g = write + done - latency;
+            const std::int64_t g = write + done - latency - sync;
             // The snapshot covering host frame g (the newest that starts at or before it).
             const link::Snapshot* s = nullptr;
             const link::Snapshot* next = nullptr;

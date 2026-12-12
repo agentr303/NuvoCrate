@@ -52,8 +52,15 @@ public:
         juce::String keySource = link::keySources::listen;
         int manualKey = -1;                   // rk index
         bool locked = false;
+        // INPUT: pass this track's own audio through. A host parameter ("Input", on/off), so the DAW can MIDI-map
+        // and automate it.
         bool passInput = true;
+        // SYNC: moves the app's audio against the host's beat, in ms (+ later). For a host that doesn't compensate the
+        // latency this plugin reports (the stream is then late by it: -latency puts it back), or an odd routing. A host
+        // parameter ("Sync", ms), so the DAW saves it, shows it and can set it.
+        double syncMs = 0.0;
     };
+    static constexpr double maxSyncMs = 250.0;
     [[nodiscard]] Settings settings() const;
     void setSettings(const Settings& s);
 
@@ -67,6 +74,7 @@ public:
         float listenProgress = 0.0f;
         juce::String nowPlaying, trackName;
         int latency = 0;
+        double sampleRate = 0.0;
         juce::int64 underruns = 0;
         bool nonRealtime = false;
         float levelL = 0.0f, levelR = 0.0f;
@@ -98,7 +106,9 @@ private:
     mutable juce::SpinLock settingsLock;
     Settings current;
     std::atomic<int> outputIndex { 0 };
-    std::atomic<bool> auxOn { false }, passInput { true }, listenOn { true };
+    std::atomic<bool> auxOn { false }, listenOn { true };
+    juce::AudioParameterFloat* syncParam = nullptr; // owned by the processor
+    juce::AudioParameterBool* inputParam = nullptr; // owned by the processor
 
     mutable juce::SpinLock keyLock;     // trackName and sentKey (message thread, client thread)
     juce::String trackName;

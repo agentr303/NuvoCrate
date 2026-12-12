@@ -94,6 +94,14 @@ SettingsPanel::SettingsPanel(AppCore& c)
         core.session.settings().startAtFirstSound = firstSound->getToggleState();
         core.session.settingsChanged();
     };
+    addAndMakeVisible(lookTray);
+    lookTray.setTooltips({ "Greys only: what is lit or playing reads by brightness", "NuvoDeck's look", "Dark violet with glowing colours" });
+    lookTray.setSelected(core.session.settings().look);
+    lookTray.onChange = [this](int i) {
+        core.session.settings().look = i;
+        core.session.settingsChanged();
+        applyLookEverywhere(i);
+    };
     addAndMakeVisible(audio);
     refresh();
     setSize(760, 670);
@@ -132,6 +140,7 @@ void SettingsPanel::paint(juce::Graphics& g)
                                      std::tuple { audioArea, "AUDIO", "the app's own output: used when no DAW is linked" },
                                      std::tuple { analysisArea, "ANALYSIS", "the tempo range loops are read in (a loop at 70 can also be 140)" },
                                      std::tuple { previewArea, "PREVIEW", "how samples play while you browse" },
+                                     std::tuple { lookArea, "LOOK", "the app's colours" },
                                      std::tuple { renderArea, "RENDERS", "" },
                                      std::tuple { linkArea, "LINK", "" } })
     {
@@ -230,7 +239,13 @@ void SettingsPanel::resized()
     range.setBounds(analysisArea.reduced(8, 0).withTrimmedTop(26).withHeight(theme::keyHeight + 2).withWidth(range.idealWidth() + 4));
     monitor->setBounds(linkArea.reduced(8, 0).withTrimmedTop(26).withHeight(theme::keyHeight).removeFromRight(130));
     r.removeFromTop(6);
-    previewArea = r.removeFromTop(64);
+    {
+        auto row2 = r.removeFromTop(64);
+        previewArea = row2.removeFromLeft(row2.getWidth() / 2 - 3);
+        row2.removeFromLeft(6);
+        lookArea = row2;
+        lookTray.setBounds(lookArea.reduced(8, 0).withTrimmedTop(26).withHeight(theme::keyHeight + 2).withWidth(lookTray.idealWidth() + 4));
+    }
     {
         auto c = previewArea.reduced(8, 0).withTrimmedTop(26).withHeight(theme::keyHeight);
         levelMatch->setBounds(c.removeFromLeft(110));

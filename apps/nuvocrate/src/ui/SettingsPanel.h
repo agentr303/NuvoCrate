@@ -33,8 +33,9 @@ private:
                      *exportJson = nullptr, *monitor = nullptr,
                      *levelMatch = nullptr, *firstSound = nullptr;
     Tray range { { "70-140", "80-160", "88-176", "100-200" }, 2 };
+    Tray lookTray { { "MONO", "STANDARD", "NEON" } };
     juce::AudioDeviceSelectorComponent audio;
     std::unique_ptr<juce::FileChooser> chooser;
-    juce::Rectangle<int> foldersArea, audioArea, analysisArea, renderArea, linkArea, previewArea;
+    juce::Rectangle<int> foldersArea, audioArea, analysisArea, renderArea, linkArea, previewArea, lookArea;
 };
 } // namespace nuvocrate

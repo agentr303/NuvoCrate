@@ -321,18 +321,22 @@ LoopTempo loopTempoFromLength(const juce::AudioBuffer<float>& audio, double samp
         return best;
     };
 
-    // 1. The file name or metadata names a tempo that is a whole-bar reading of the length (within 2 %): take it, but
-    //    only if the audio doesn't contradict it (the detected tempo is in a simple octave relation to it, or absent).
+    // 1. The file name names a tempo at which the length is a whole number of bars (any number, 3 and 6 included, or
+    //    the half-bar two-beat loop), within 2 % and a quarter of a beat: take it, whatever the beat finder heard. The
+    //    name and the length are two readings that agree; the beat finder is the one that fails on a syncopated lead,
+    //    a pad, a riser (it reads 3:4 or 4:5 of the tempo), and in a library a fifth of named loops were lost to it.
     if (hintBpm > 0.0)
     {
-        double err = 0.0;
-        if (const auto* c = nearest(hintBpm, err); c != nullptr && err < 0.02
-                                                   && (detected <= 0.0 || octaveRelated(detected, c->bpm, 0.04)))
+        const double beats = durationSeconds * hintBpm / 60.0;
+        const double bars = std::round(beats / beatsPerBar);
+        const double barBeats = bars >= 1.0 ? bars * beatsPerBar : 2.0;
+        const double off = std::abs(beats - barBeats);
+        if ((bars >= 1.0 || beatsPerBar == 4) && off <= std::min(0.02 * barBeats, 0.25))
         {
-            out.bpm = c->bpm;
-            out.beats = c->beats;
-            out.wholeBars = std::fmod(c->beats, beatsPerBar) < 1.0e-9;
-            out.confidence = detected > 0.0 ? 0.97 : 0.85;
+            out.bpm = barBeats * 60.0 / durationSeconds; // the length's own tempo: it loops without a gap
+            out.beats = barBeats;
+            out.wholeBars = bars >= 1.0;
+            out.confidence = detected > 0.0 && octaveRelated(detected, out.bpm, 0.04) ? 0.97 : 0.9;
             out.source = "file name";
             return out;
         }
@@ -362,12 +366,25 @@ LoopTempo loopTempoFromLength(const juce::AudioBuffer<float>& audio, double samp
                 return out;
             }
         }
-        out.bpm = target;
-        out.beats = durationSeconds * target / 60.0;
+    }
+    // 3. No whole-bar reading at all (a riser with a tail, a song-length stem): the name's tempo, as the name gives it.
+    if (hintBpm > 0.0)
+    {
+        out.bpm = hintBpm;
+        out.beats = durationSeconds * hintBpm / 60.0;
+        out.wholeBars = false;
+        out.confidence = 0.6;
+        out.source = "file name";
+        return out;
+    }
+    if (detected > 0.0)
+    {
+        const double folded = nevo::audio::BpmDetector::foldIntoRange(detected, rangeLow);
+        out.bpm = folded;
+        out.beats = durationSeconds * folded / 60.0;
         out.wholeBars = false;
         out.confidence = 0.4;
         out.source = "analysis";
-        return out;
     }
     return out;
 }
@@ -497,8 +514,13 @@ SampleInfo analyseSample(const juce::AudioBuffer<float>& audio, double sampleRat
 
     // ---- Loop or one-shot -------------------------------------------------------------------------------------------
     const double duration = n / sampleRate;
-    const bool metaTempo = meta.bpm > 0.0 && meta.beats > 0.0;
-    double hintBpm = metaTempo ? meta.bpm : info.hints.bpm;
+    // An ACID or Apple Loops tempo is the file's own, unless it doesn't make the file's length (an ACID chunk left at
+    // its 120 default on a 128 loop of 48 beats) and the name gives one that differs: then the name's is tried.
+    const bool metaFits = meta.bpm > 0.0 && meta.beats > 0.0
+                          && std::abs(meta.beats * 60.0 / meta.bpm - duration) <= 0.02 * duration;
+    const bool metaTempo = meta.bpm > 0.0 && meta.beats > 0.0
+                           && (metaFits || info.hints.bpm <= 0.0 || std::abs(std::log(info.hints.bpm / meta.bpm)) < 0.01);
+    const double hintBpm = metaTempo ? meta.bpm : info.hints.bpm;
     if (meta.numerator == 3)
         info.beatsPerBar = 3;
 

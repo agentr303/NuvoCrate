@@ -36,6 +36,14 @@ link::SessionKey keyFromIndex(int k, const juce::String& source)
 
 LinkProcessor::LinkProcessor() : juce::AudioProcessor(buses())
 {
+    // Reported from the start, not only from prepareToPlay: a host that reads a plugin's latency once, when it is made
+    // (Ableton Live has done so with VST3s), would otherwise take 0 and play the app's audio late by the latency.
+    // 2048 is what prepareToPlay sets for any block up to 1024.
+    setLatencySamples(latency);
+    addParameter(syncParam = new juce::AudioParameterFloat(juce::ParameterID { "sync", 1 }, "Sync",
+                                                           juce::NormalisableRange<float>(static_cast<float>(-maxSyncMs), static_cast<float>(maxSyncMs), 0.1f),
+                                                           0.0f, juce::AudioParameterFloatAttributes().withLabel("ms")));
+    addParameter(inputParam = new juce::AudioParameterBool(juce::ParameterID { "input", 1 }, "Input", true));
     startTimerHz(4);
 }
 
@@ -142,7 +150,10 @@ void LinkProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuf
             }
         }
     if (ring.isOpen())
+    {
+        ring.setSyncOffset(std::llround(syncParam->get() * 0.001 * getSampleRate()));
         ring.publishSnapshot(s);
+    }
     lastPlaying = s.isPlaying();
     lastBpm = s.bpm;
     lastPpq = s.ppq;
@@ -193,7 +204,7 @@ void LinkProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuf
     }
 
     // Main out: the app's audio plus (INPUT) the delayed track.
-    const bool pass = passInput.load();
+    const bool pass = inputParam->get();
     float peakL = 0.0f, peakR = 0.0f;
     for (int c = 0; c < mainOut; ++c)
     {
@@ -242,8 +253,14 @@ void LinkProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuf
 // ---- Settings, state -------------------------------------------------------------------------------------------------
 LinkProcessor::Settings LinkProcessor::settings() const
 {
-    const juce::SpinLock::ScopedLockType sl(settingsLock);
-    return current;
+    Settings s;
+    {
+        const juce::SpinLock::ScopedLockType sl(settingsLock);
+        s = current;
+    }
+    s.syncMs = syncParam->get(); // the parameters are the truth (the host may have set them)
+    s.passInput = inputParam->get();
+    return s;
 }
 
 void LinkProcessor::setSettings(const Settings& s)
@@ -256,7 +273,14 @@ void LinkProcessor::setSettings(const Settings& s)
     }
     outputIndex = juce::jlimit(0, link::numOutputs - 1, s.output);
     auxOn = s.aux;
-    passInput = s.passInput;
+    if (s.passInput != inputParam->get())
+    {
+        inputParam->beginChangeGesture(); // one step, so a DAW recording automation takes it
+        *inputParam = s.passInput;        // tells the host
+        inputParam->endChangeGesture();
+    }
+    if (const auto ms = static_cast<float>(juce::jlimit(-maxSyncMs, maxSyncMs, s.syncMs)); std::abs(ms - syncParam->get()) > 1.0e-4f)
+        *syncParam = ms; // tells the host
     listenOn = s.keySource == link::keySources::listen;
     sendState();
     juce::ignoreUnused(roleChanged);
@@ -378,6 +402,7 @@ LinkProcessor::Status LinkProcessor::status() const
     st.listenProgress = listen.progress();
     st.nowPlaying = client.nowPlaying();
     st.latency = latency;
+    st.sampleRate = getSampleRate();
     st.underruns = ring.isOpen() ? ring.underruns() : 0;
     st.nonRealtime = lastNonRealtime;
     st.levelL = levelL;
@@ -407,6 +432,7 @@ void LinkProcessor::getStateInformation(juce::MemoryBlock& dest)
         v.setProperty("lockedKey", juce::JSON::toString(sentKey.toVar(), true), nullptr);
     }
     v.setProperty("passInput", s.passInput, nullptr);
+    v.setProperty("syncMs", s.syncMs, nullptr);
     juce::MemoryOutputStream out(dest, false);
     v.writeToStream(out);
 }
@@ -424,6 +450,7 @@ void LinkProcessor::setStateInformation(const void* data, int size)
     s.manualKey = v.getProperty("manualKey", -1);
     s.locked = v.getProperty("locked", false);
     s.passInput = v.getProperty("passInput", true);
+    s.syncMs = juce::jlimit(-maxSyncMs, maxSyncMs, static_cast<double>(v.getProperty("syncMs", 0.0)));
     if (s.locked)
     {
         const juce::SpinLock::ScopedLockType sl(keyLock);

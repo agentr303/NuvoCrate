@@ -1,5 +1,6 @@
 #include "LookAndFeel.h"
 
+#include <functional>
 #include <map>
 #include <vector>
 
@@ -27,6 +28,35 @@ const std::map<juce::String, std::vector<const char*>>& lucideIcons()
     return icons;
 }
 } // namespace
+
+void applyLookEverywhere(int lookIndex)
+{
+    theme::applyLook(lookIndex);
+    if (auto* lf = dynamic_cast<NuvoCrateLookAndFeel*>(&juce::LookAndFeel::getDefaultLookAndFeel()))
+        lf->refreshColours();
+    std::function<void(juce::Component&)> restyle = [&](juce::Component& c) {
+        // Colours a component was given from the theme: carried over to the new look.
+        const int ids[] = { juce::TextEditor::textColourId, juce::TextEditor::focusedOutlineColourId, juce::CaretComponent::caretColourId,
+                            juce::Slider::trackColourId, juce::Label::textColourId };
+        for (const int id : ids)
+            if (c.isColourSpecified(id))
+                c.setColour(id, theme::themed(c.findColour(id)));
+        if (dynamic_cast<juce::TextEditor*>(&c) != nullptr && c.isColourSpecified(juce::TextEditor::highlightColourId))
+            c.setColour(juce::TextEditor::highlightColourId, theme::accent.withAlpha(0.35f));
+        if (auto* w = dynamic_cast<juce::ResizableWindow*>(&c))
+            w->setBackgroundColour(theme::background);
+        for (auto* child : c.getChildren())
+            restyle(*child);
+    };
+    auto& desktop = juce::Desktop::getInstance();
+    for (int i = 0; i < desktop.getNumComponents(); ++i)
+        if (auto* top = desktop.getComponent(i))
+        {
+            restyle(*top);
+            top->sendLookAndFeelChange();
+            top->repaint();
+        }
+}
 
 void drawIcon(juce::Graphics& g, const juce::String& name, juce::Rectangle<float> r, juce::Colour c)
 {
@@ -166,7 +196,9 @@ void drawIcon(juce::Graphics& g, const juce::String& name, juce::Rectangle<float
     g.strokePath(p, stroke);
 }
 
-NuvoCrateLookAndFeel::NuvoCrateLookAndFeel()
+NuvoCrateLookAndFeel::NuvoCrateLookAndFeel() { refreshColours(); }
+
+void NuvoCrateLookAndFeel::refreshColours()
 {
     using namespace theme;
     setColour(juce::ResizableWindow::backgroundColourId, background);
@@ -227,10 +259,10 @@ void NuvoCrateLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Button&
     const bool tray = b.getProperties().getWithDefault(look::inTray, false);
     const bool isChip = b.getProperties().getWithDefault(look::chip, false);
     const auto litCol = b.getProperties().contains(look::litColour)
-                            ? juce::Colour(static_cast<juce::uint32>(static_cast<juce::int64>(b.getProperties()[look::litColour])))
+                            ? themed(juce::Colour(static_cast<juce::uint32>(static_cast<juce::int64>(b.getProperties()[look::litColour]))))
                             : accent;
     const float radius = isChip ? r.getHeight() * 0.5f : keyRadius;
-    auto base = isChip ? juce::Colour(0xff333333) : tray ? (lit ? juce::Colour(0xff2f2f2f) : keyInTray) : key;
+    auto base = isChip ? raised : tray ? (lit ? keyInTray.brighter(0.08f) : keyInTray) : key;
     if (! b.isEnabled())
         base = base.darker(0.3f);
     else if (down)
@@ -269,7 +301,7 @@ void NuvoCrateLookAndFeel::drawButtonText(juce::Graphics& g, juce::TextButton& b
     const bool dim = b.getProperties().getWithDefault(look::dim, false);
     auto colour = lit ? litText : dim ? t3 : isChip ? t2 : t1;
     if (lit && b.getProperties().contains(look::litColour))
-        colour = juce::Colour(static_cast<juce::uint32>(static_cast<juce::int64>(b.getProperties()[look::litColour]))).interpolatedWith(t1, 0.45f);
+        colour = themed(juce::Colour(static_cast<juce::uint32>(static_cast<juce::int64>(b.getProperties()[look::litColour])))).interpolatedWith(t1, 0.45f);
     if (! b.isEnabled())
         colour = t3;
     auto r = b.getLocalBounds().toFloat();

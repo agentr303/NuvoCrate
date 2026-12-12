@@ -4,7 +4,8 @@
 //   NuvoCrate --snapshot out.png  [--edit | --tree] [--select <name start>]  renders the window, with a generated demo
 //                                 library, to a PNG and quits
 //                                 (--tree: a folder three levels down chosen, the sources tree open, wider side columns;
-//                                 --select: the sample shown in the inspector, "Keys_Warm" unless given)
+//                                 --select: the sample shown in the inspector, "Keys_Warm" unless given;
+//                                 --look mono|standard|neon: the look, standard unless given)
 //                                 (for checking the UI without a screen; uses a temporary data folder and no audio device)
 
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -156,8 +157,11 @@ public:
         if (const int i = args.indexOf("--snapshot"); i >= 0 && i + 1 < args.size())
         {
             const int sel = args.indexOf("--select");
+            const int lk = args.indexOf("--look");
+            const auto lookName = lk >= 0 && lk + 1 < args.size() ? args[lk + 1].unquoted() : juce::String("standard");
             snapshot(juce::File::getCurrentWorkingDirectory().getChildFile(args[i + 1].unquoted()), args.contains("--edit"), args.contains("--tree"),
-                     sel >= 0 && sel + 1 < args.size() ? args[sel + 1].unquoted() : juce::String("Keys_Warm"));
+                     sel >= 0 && sel + 1 < args.size() ? args[sel + 1].unquoted() : juce::String("Keys_Warm"),
+                     lookName == "mono" ? 0 : lookName == "neon" ? 2 : 1);
             quit();
             return;
         }
@@ -203,6 +207,7 @@ private:
         {
             setUsingNativeTitleBar(true);
             setContentOwned(new MainComponent(core), true);
+            setBackgroundColour(theme::background); // the saved look, applied as the content was made
             setResizable(true, false);
             setResizeLimits(1180, 720, 4000, 3000);
             centreWithSize(getWidth(), getHeight());
@@ -211,7 +216,7 @@ private:
         void closeButtonPressed() override { JUCEApplication::getInstance()->systemRequestedQuit(); }
     };
 
-    void snapshot(const juce::File& out, bool editView, bool tree, const juce::String& selected)
+    void snapshot(const juce::File& out, bool editView, bool tree, const juce::String& selected, int look)
     {
         juce::TemporaryFile temp("nuvocrate-snapshot");
         const auto folder = temp.getFile();
@@ -228,6 +233,7 @@ private:
             c.scanner.waitUntilIdle(120000);
             c.session.settings().key = 9 + 12; // A minor
             c.session.settings().bpm = 124.0;
+            c.session.settings().look = look;
             if (tree)
             {
                 c.session.settings().sourcesWidth = 330;

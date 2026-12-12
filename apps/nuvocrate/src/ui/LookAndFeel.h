@@ -17,6 +17,10 @@ inline const juce::Identifier dim { "dim" };            // caption in t3
 inline const juce::Identifier opensMenu { "opensMenu" };
 }
 
+// Switches the whole app to a look (theme::Look as int) while it runs: the theme tokens, the look-and-feel's colours,
+// colours copied into components, then a repaint of every window.
+void applyLookEverywhere(int look);
+
 // Draws one of the small line icons (14 px family, as the mock-up's).
 void drawIcon(juce::Graphics& g, const juce::String& name, juce::Rectangle<float> r, juce::Colour c);
 
@@ -24,6 +28,7 @@ class NuvoCrateLookAndFeel : public juce::LookAndFeel_V4
 {
 public:
     NuvoCrateLookAndFeel();
+    void refreshColours(); // after theme::applyLook(): the JUCE widget colours, from the live look
 
     juce::Typeface::Ptr getTypefaceForFont(const juce::Font&) override;
 

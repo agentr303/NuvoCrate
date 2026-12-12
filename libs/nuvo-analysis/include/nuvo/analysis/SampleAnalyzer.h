@@ -27,9 +27,10 @@
 namespace nuvo::analysis
 {
 // Bump when any reading below would change for the same file: rows with an older version are analysed again.
-inline constexpr int analysisVersion = 5; // 2: one-shot kind from names first; 3: a key in the file name is used,
+inline constexpr int analysisVersion = 6; // 2: one-shot kind from names first; 3: a key in the file name is used,
                                            //    and major/minor weighs the harmonics' leak (sampleKey); 4: one-shot pitch
                                            //    (OneShotPitch.h), and one hit is not a loop; 5: two notes at once
+                                           // 6: a named tempo that makes whole bars of the length wins
 
 enum class SampleType { unknown = 0, oneShot = 1, loop = 2 };
 enum class SampleKind { unknown = 0, drums = 1, tonal = 2, fx = 3 };

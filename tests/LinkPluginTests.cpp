@@ -172,6 +172,86 @@ TEST("plugin: loads, links to the app, plays on the beat after its latency")
     server.stop();
 }
 
+TEST("plugin: SYNC (a host parameter, as INPUT is) moves the app's audio against the beat")
+{
+    const double rate = 48000.0;
+    const int block = 512;
+    PlaybackEngine engine;
+    LinkServer server(engine);
+    if (! server.start())
+    {
+        std::cout << "  (skipped: port " << link::defaultPort << " is in use - is NuvoCrate running?)\n";
+        return;
+    }
+    PlaybackEngine::Target t;
+    t.bpm = 125.0;
+    t.rate = rate;
+    engine.setTarget(t);
+    engine.setQuantise(Quantise::bar);
+    const double spb = rate * 60.0 / 125.0;
+
+    // syncMs -> where the first click lands (output frame), with the latency the plugin reports.
+    const auto firstClick = [&](double syncMs, int& latency) -> int {
+        auto plugin = loadPlugin(rate, block);
+        if (plugin == nullptr)
+            return -1;
+        // SYNC is the plugin's parameter (ms): set the way a host sets it.
+        juce::AudioProcessorParameter *sync = nullptr, *input = nullptr;
+        for (auto* p : plugin->getParameters())
+        {
+            if (p->getName(32) == "Sync")
+                sync = p;
+            if (p->getName(32) == "Input")
+                input = p;
+        }
+        CHECK(sync != nullptr);
+        // INPUT is a host parameter too (MIDI-mappable in the DAW), on by default.
+        CHECK(input != nullptr);
+        if (input != nullptr)
+            CHECK(input->getValue() > 0.5f);
+        if (sync == nullptr)
+            return -1;
+        sync->setValueNotifyingHost(static_cast<float>((syncMs + 250.0) / 500.0));
+        FakeHead head;
+        plugin->setPlayHead(&head);
+        plugin->setNonRealtime(true);
+        plugin->prepareToPlay(rate, block);
+        latency = plugin->getLatencySamples();
+        for (int i = 0; i < 150 && (server.instances().empty() || ! server.instances()[0].session); ++i)
+            pump(20);
+        engine.stopAll();
+        engine.load(0, clicks(125.0, rate));
+        engine.waitForRenders(10000);
+        juce::AudioBuffer<float> buffer(juce::jmax(plugin->getTotalNumInputChannels(), plugin->getTotalNumOutputChannels()), block);
+        juce::MidiBuffer midi;
+        std::vector<float> out;
+        for (int b = 0; b < static_cast<int>(8 * spb / block); ++b)
+        {
+            head.ppq = b * block / spb;
+            buffer.clear();
+            plugin->processBlock(buffer, midi);
+            out.insert(out.end(), buffer.getReadPointer(0), buffer.getReadPointer(0) + block);
+        }
+        plugin->releaseResources();
+        plugin.reset();
+        for (int i = 0; i < 50 && ! server.instances().empty(); ++i)
+            pump(20);
+        for (int i = 0; i < static_cast<int>(out.size()); ++i)
+            if (std::abs(out[static_cast<std::size_t>(i)]) > 0.3f)
+                return i;
+        return -1;
+    };
+
+    int latency = 0;
+    // +10 ms: 480 samples later than the compensated beat.
+    int at = firstClick(10.0, latency);
+    CHECK_MSG(std::abs(at - (latency + 480)) <= 2, juce::String(at) + " latency " + juce::String(latency));
+    // Minus the latency (a host that ignores it): on the beat in the plugin's own output, bar 1 at frame 0.
+    at = firstClick(-latency * 1000.0 / rate, latency);
+    CHECK_MSG(at >= 0 && at <= 2, juce::String(at));
+    server.stop();
+}
+
 TEST("plugin: with no app running it passes the track through untouched (after its latency)")
 {
     auto plugin = loadPlugin(44100.0, 256);

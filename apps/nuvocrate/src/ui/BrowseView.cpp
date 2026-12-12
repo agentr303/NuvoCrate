@@ -28,7 +28,11 @@ juce::String typeText(const SampleRow& r)
     return t;
 }
 
-const char* kindNames[] = { "", "drums", "tonal", "fx", "vocal" };
+// The type tray reads ALL | LOOPS | ONE-SHOTS (0, 1, 2), while SampleFilter::type is 0 all, 1 one-shots, 2 loops.
+// Swapping 1 and 2 maps either way.
+int trayToFilterType(int t) { return t == 1 ? 2 : t == 2 ? 1 : t; }
+
+const char* kindNames[] ={ "", "drums", "tonal", "fx", "vocal" };
 
 // Collections a sample can be put in by hand (a smart one fills itself).
 std::vector<Collection> plainCollections(LibraryDatabase& db)
@@ -296,7 +300,7 @@ void SourcesPanel::paintListBoxItem(int row, juce::Graphics& g, int w, int h, bo
     r.removeFromRight(8);
     if (! it.swatch.isTransparent())
     {
-        g.setColour(it.swatch);
+        g.setColour(theme::themed(it.swatch));
         g.fillRoundedRectangle(r.removeFromLeft(8).withSizeKeepingCentre(8, 8).toFloat(), 2.0f);
         r.removeFromLeft(7);
     }
@@ -478,7 +482,7 @@ FindPanel::FindPanel(BrowseView& o) : Module("FIND"), owner(o)
 
     addAndMakeVisible(type);
     type.onChange = [this](int t) {
-        owner.filter.type = t;
+        owner.filter.type = trayToFilterType(t);
         changed();
     };
     for (auto* e : { &bpmMin, &bpmMax })
@@ -505,7 +509,7 @@ FindPanel::FindPanel(BrowseView& o) : Module("FIND"), owner(o)
             changed();
         });
     };
-    fits = makeKey(*this, keys, "FITS SESSION", "Only samples that fit the session key: the same key, its relative, or a step on the Camelot wheel. Drums always fit.");
+    fits = makeKey(*this, keys, "FITS SESSION", "Only samples that fit the session key: the same key or its relative (the same Camelot number). Drums always fit.");
     fits->setClickingTogglesState(true);
     fits->onClick = [this] {
         owner.filter.fitsSession = fits->getToggleState();
@@ -591,7 +595,7 @@ void FindPanel::syncFromFilter()
     const auto& f = owner.filter;
     if (search.getText() != f.text)
         search.setText(f.text, false);
-    type.setSelected(f.type);
+    type.setSelected(trayToFilterType(f.type)); // the mapping is its own inverse
     bpmMin.setText(f.bpmMin > 0 ? bpmText(f.bpmMin) : juce::String(), false);
     bpmMax.setText(f.bpmMax > 0 ? bpmText(f.bpmMax) : juce::String(), false);
     keyButton->setButtonText(f.key >= 0 ? rk::camelotCode(f.key) + " " + rk::keyShortName(f.key) : juce::String("ANY KEY"));
@@ -858,8 +862,10 @@ void ResultsPanel::paintRowBackground(juce::Graphics& g, int row, int w, int h, 
     (void) h;
 }
 
-void ResultsPanel::paintCell(juce::Graphics& g, int row, int column, int w, int h, bool)
+void ResultsPanel::paintCell(juce::Graphics& g, int row, int column, int w, int h, bool selected)
 {
+    // The selected row's text is yellow, whatever shade it would otherwise be.
+    const auto ink = [selected](juce::Colour c) { return selected ? theme::selectedText : c; };
     const auto* found = rowAt(row);
     if (found == nullptr)
         return;
@@ -891,7 +897,7 @@ void ResultsPanel::paintCell(juce::Graphics& g, int row, int column, int w, int 
                 const float v = std::max(0.5f, peak / 255.0f * b.getHeight() * 0.5f);
                 // Each bar in the colour of its sound; dimmer than the one playing, so the preview stands out.
                 const auto c = toneAt(ov, wv.tone, i * 4 - 2, i * 4 + 6);
-                g.setColour(c ? (isPreview ? *c : c->withMultipliedSaturation(0.75f).withMultipliedBrightness(0.6f)) : plain);
+                g.setColour(c ? (isPreview ? *c : c->withMultipliedSaturation(theme::live().rowWaveSaturation).withMultipliedBrightness(theme::live().rowWaveBrightness)) : plain);
                 g.fillRect(juce::Rectangle<float>(b.getX() + b.getWidth() * i / n, b.getCentreY() - v, b.getWidth() / n * 0.7f, 2 * v));
             }
             if (isPreview)
@@ -904,14 +910,14 @@ void ResultsPanel::paintCell(juce::Graphics& g, int row, int column, int w, int 
         }
         case colName:
         {
-            g.setColour(r.online ? theme::t1 : theme::t3);
+            g.setColour(ink(r.online ? theme::t1 : theme::t3));
             const auto name = r.name.upToLastOccurrenceOf(".", false, false);
             const int nw = juce::GlyphArrangement::getStringWidthInt(g.getCurrentFont(), name);
             g.drawText(name, area, juce::Justification::centredLeft, true);
             if (r.folder.isNotEmpty() && nw + 12 < area.getWidth())
             {
                 g.setFont(theme::body(10.5f));
-                g.setColour(theme::t3);
+                g.setColour(ink(theme::t3));
                 g.drawText(r.folder, area.withTrimmedLeft(nw + 6), juce::Justification::centredLeft, true);
             }
             break;
@@ -919,7 +925,7 @@ void ResultsPanel::paintCell(juce::Graphics& g, int row, int column, int w, int 
         case colType:
         {
             g.setFont(theme::medium(10.5f));
-            g.setColour(theme::t2);
+            g.setColour(ink(theme::t2));
             juce::String t = typeText(r);
             if (! pending && r.kind > 0 && r.kind < 5)
                 t << juce::String(juce::CharPointer_UTF8(" \xc2\xb7"" ")) << kindNames[r.kind];
@@ -930,7 +936,7 @@ void ResultsPanel::paintCell(juce::Graphics& g, int row, int column, int w, int 
         }
         case colBpm:
         {
-            g.setColour(pending ? theme::t3 : theme::t1);
+            g.setColour(ink(pending ? theme::t3 : theme::t1));
             auto text = pending ? juce::String("...") : r.type == 2 ? bpmText(r.bpm) : juce::String("-");
             auto a = area;
             if (r.bpmDisagrees && ! pending)
@@ -939,7 +945,7 @@ void ResultsPanel::paintCell(juce::Graphics& g, int row, int column, int w, int 
                 g.setFont(theme::bold(11.0f));
                 g.drawText("!", a.removeFromLeft(8), juce::Justification::centredLeft, false);
                 g.setFont(theme::medium(11.5f));
-                g.setColour(theme::t1);
+                g.setColour(ink(theme::t1));
             }
             g.drawText(text, a, juce::Justification::centredRight, false);
             break;
@@ -948,7 +954,7 @@ void ResultsPanel::paintCell(juce::Graphics& g, int row, int column, int w, int 
         {
             if (pending)
             {
-                g.setColour(theme::t3);
+                g.setColour(ink(theme::t3));
                 g.drawText("...", area, juce::Justification::centredLeft, false);
                 break;
             }
@@ -957,17 +963,17 @@ void ResultsPanel::paintCell(juce::Graphics& g, int row, int column, int w, int 
             {
                 theme::paintCamelot(g, a.removeFromLeft(30).withSizeKeepingCentre(30, 17).toFloat(), r.camelot, owner.fitsSession(r));
                 a.removeFromLeft(6);
-                g.setColour(theme::t1);
+                g.setColour(ink(theme::t1));
                 g.drawText(rk::keyShortName(r.key), a, juce::Justification::centredLeft, true);
             }
             else if (r.chord >= 0)
             {
-                g.setColour(theme::t2);
+                g.setColour(ink(theme::t2));
                 g.drawText(rk::chordName(r.chord), a, juce::Justification::centredLeft, true);
             }
             else
             {
-                g.setColour(theme::t3);
+                g.setColour(ink(theme::t3));
                 g.drawText(r.kind == 1 ? "drums" : "-", a, juce::Justification::centredLeft, true);
             }
             if (r.keyDisagrees)
@@ -980,7 +986,7 @@ void ResultsPanel::paintCell(juce::Graphics& g, int row, int column, int w, int 
         }
         case colBars:
         {
-            g.setColour(theme::t1);
+            g.setColour(ink(theme::t1));
             juce::String t = "-";
             if (! pending)
             {
@@ -997,7 +1003,7 @@ void ResultsPanel::paintCell(juce::Graphics& g, int row, int column, int w, int 
                     if (r.rootConfidence < 0.6) // a root to go by, not a sure one
                     {
                         t = "~" + t;
-                        g.setColour(theme::t3);
+                        g.setColour(ink(theme::t3));
                     }
                 }
                 else
@@ -1008,7 +1014,7 @@ void ResultsPanel::paintCell(juce::Graphics& g, int row, int column, int w, int 
         }
         case colTags:
             g.setFont(theme::medium(10.5f));
-            g.setColour(theme::t2);
+            g.setColour(ink(theme::t2));
             g.drawText(r.tags, area, juce::Justification::centredLeft, true);
             break;
         case colEnergy:
@@ -1019,12 +1025,12 @@ void ResultsPanel::paintCell(juce::Graphics& g, int row, int column, int w, int 
             auto b = area.withSizeKeepingCentre(area.getWidth(), 4).toFloat();
             g.setColour(juce::Colour(0xff222222));
             g.fillRoundedRectangle(b, 2.0f);
-            g.setColour(theme::t2);
+            g.setColour(ink(theme::t2));
             g.fillRoundedRectangle(b.withWidth(b.getWidth() * level / 10.0f), 2.0f);
             break;
         }
         case colRating:
-            stars(g, area.toFloat().withSizeKeepingCentre(64, 11), r.rating, theme::t1, theme::t3.withAlpha(0.5f));
+            stars(g, area.toFloat().withSizeKeepingCentre(64, 11), r.rating, ink(theme::t1), theme::t3.withAlpha(0.5f));
             if (r.favourite)
                 drawIcon(g, "heartOn", area.toFloat().removeFromRight(4).withX(static_cast<float>(area.getRight()) - 2.0f).withSizeKeepingCentre(9, 9),
                          theme::slotB);
@@ -1343,7 +1349,8 @@ void PreviewPanel::timerCallback()
                      : shown->rootMidi >= 0.0  ? noteText(shown->rootMidi)
                                                : juce::String("no key");
     if (st.key >= 0 && shift != 0)
-        keyLine.setText(k + "  >  " + st.camelot + "  " + (shift > 0 ? "+" : "") + juce::String(shift), theme::accent);
+        keyLine.setText(k + "  >  " + rk::camelotCode(st.key) + " " + rk::keyShortName(st.key) + "  " + (shift > 0 ? "+" : "")
+                            + juce::String(shift), theme::accent);
     else
         keyLine.setText(k + (st.key >= 0 && (shown->key >= 0 || shown->rootMidi >= 0) ? "  fits" : ""), shown->key >= 0 ? theme::t1 : theme::t2);
     transpose.setText((userTranspose > 0 ? "+" : "") + juce::String(userTranspose), userTranspose != 0 ? theme::accent : theme::t1);

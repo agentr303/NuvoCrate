@@ -419,8 +419,29 @@ void WaveView::paint(juce::Graphics& g)
         g.reduceClipRegion(p);
         g.setGradientFill(*colours);
         g.fillRect(r);
-        g.setGradientFill(juce::ColourGradient(juce::Colours::transparentBlack, 0, r.getY(), juce::Colour(0x70000000), 0, mid, true));
+        g.setGradientFill(juce::ColourGradient(juce::Colours::transparentBlack, 0, r.getY(), juce::Colours::black.withAlpha(theme::live().waveShade), 0, mid, true));
         g.fillRect(r);
+    }
+    if (const float glow = theme::live().waveGlow; glow > 0.0f)
+    {
+        // The outline lit in its own colours: a soft wide halo, then a bright thin edge.
+        if (auto edge = toneGradient(overview, tone, r.getX(), r.getRight(), reversed))
+        {
+            auto halo = *edge;
+            for (int i = 0; i < halo.getNumColours(); ++i)
+                halo.setColour(i, halo.getColour(i).withAlpha(glow * 0.45f));
+            g.setGradientFill(halo);
+            g.strokePath(p, juce::PathStrokeType(4.0f, juce::PathStrokeType::curved));
+            for (int i = 0; i < edge->getNumColours(); ++i)
+                edge->setColour(i, edge->getColour(i).brighter(0.35f).withAlpha(juce::jmin(1.0f, glow * 2.6f)));
+            g.setGradientFill(*edge);
+            g.strokePath(p, juce::PathStrokeType(1.2f, juce::PathStrokeType::curved));
+        }
+        else
+        {
+            g.setColour(colour.withAlpha(glow));
+            g.strokePath(p, juce::PathStrokeType(1.2f, juce::PathStrokeType::curved));
+        }
     }
     else
     {

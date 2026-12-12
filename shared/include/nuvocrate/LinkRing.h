@@ -79,6 +79,9 @@ struct alignas(64) RingHeader
     alignas(8) std::int64_t snapshotCount;  // plugin: snapshots filed so far
     alignas(8) std::int64_t attached;       // app: 1 while it renders into this ring
     Snapshot snapshots[snapshotSlots];
+    // plugin: SYNC, the user's correction (samples; + plays the app's audio later). In what was the header's tail
+    // padding, so the layout and size are unchanged: a plugin from before it leaves it 0 (the file is made zeroed).
+    alignas(8) std::int64_t syncOffset;
 };
 #if defined(_MSC_VER)
  #pragma warning(pop)
@@ -86,6 +89,7 @@ struct alignas(64) RingHeader
 
 static_assert(std::is_trivially_copyable_v<Snapshot>);
 static_assert(std::is_trivially_copyable_v<RingHeader>);
+static_assert(sizeof(RingHeader) == 14464, "the ring's layout is shared with installed plugins: don't change its size");
 
 [[nodiscard]] inline std::size_t ringBytes(int capacity)
 {
@@ -165,6 +169,9 @@ public:
     [[nodiscard]] int capacity() const { return static_cast<int>(header().capacity); }
     [[nodiscard]] double sampleRate() const { return header().sampleRate; }
     [[nodiscard]] int latency() const { return header().latency; }
+    // SYNC (samples, + later): set by the plugin, read by the app as it renders.
+    void setSyncOffset(std::int64_t samples) { ref(header().syncOffset).store(samples, std::memory_order_relaxed); }
+    [[nodiscard]] std::int64_t syncOffset() const { return ref(header().syncOffset).load(std::memory_order_relaxed); }
 
     // ---- Plugin (audio thread) ----
     void publishSnapshot(const Snapshot& s)

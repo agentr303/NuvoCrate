@@ -130,7 +130,7 @@ void LaneStrip::paint(juce::Graphics& g)
         g.setColour(theme::t2);
         juce::String info = row.type == 2 ? bpmText(row.bpm) + " BPM" : juce::String("one-shot");
         if (row.camelot.isNotEmpty())
-            info << juce::String(juce::CharPointer_UTF8("  \xc2\xb7""  ")) << row.camelot;
+            info << juce::String(juce::CharPointer_UTF8("  \xc2\xb7""  ")) << row.camelot << " " << rk::keyShortName(row.key);
         else if (row.rootMidi >= 0)
             info << juce::String(juce::CharPointer_UTF8("  \xc2\xb7""  ")) << noteText(row.rootMidi);
         g.drawText(info, text, juce::Justification::centredLeft, true);

@@ -32,6 +32,7 @@ struct Settings
     int quantise = static_cast<int>(Quantise::bar);
     double tempoRangeLow = 88.0;
     int layerBars = 4;
+    int look = 1;                // the UI's look: 0 monochrome, 1 standard, 2 neon (theme::Look)
     int sourcesWidth = 236, inspectorWidth = 286; // BROWSE's side columns, as dragged
     juce::File dragFolder;       // where DRAG renders go (default: Documents/NuvoCrate/Renders)
     juce::String audioDeviceXml;

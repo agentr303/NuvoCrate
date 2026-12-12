@@ -21,12 +21,16 @@ private:
     void pickManualKey();
     void setManualKey(int key);
     void typeManualKey();
+    void setSync(double ms);
+    void typeSync();
+    void syncMenu();
 
     LinkProcessor& processor;
     NuvoCrateLookAndFeel lookAndFeel;
     juce::OwnedArray<juce::TextButton> keys;
     juce::TextButton *openApp = nullptr, *lock = nullptr, *aux = nullptr, *input = nullptr;
     Well status, tempo, position, keyWell;
+    Well sync { true };
     Tray source { { "LISTEN", "TRACK NAME", "MANUAL" } };
     Tray role { { "SESSION", "OUTPUT ONLY" } };
     Tray output { { "MIX", "A", "B", "C", "D" } };

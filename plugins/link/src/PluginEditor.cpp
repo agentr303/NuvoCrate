@@ -52,7 +52,16 @@ LinkEditor::LinkEditor(LinkProcessor& p) : juce::AudioProcessorEditor(p), proces
     input->getProperties().set(look::litColour, static_cast<juce::int64>(0xff555555));
     input->onClick = [this] { update([this](auto& s) { s.passInput = input->getToggleState(); }); };
 
-    setSize(580, 220);
+    addAndMakeVisible(sync);
+    sync.setTooltip("SYNC: moves NuvoCrate's audio against the DAW's beat, in ms. Late (it flams after the DAW's "
+                    "metronome)? Turn it down. Click to type, right-click for presets; drag or step for 1 ms, shift for 10.");
+    sync.onStep = [this](int d) {
+        setSync(processor.settings().syncMs + juce::jlimit(-1, 1, d) * (std::abs(d) >= 10 ? 10.0 : 1.0));
+    };
+    sync.onClick = [this] { typeSync(); };
+    sync.onMenu = [this] { syncMenu(); };
+
+    setSize(580, 256);
     timerCallback();
     startTimerHz(24);
 }
@@ -88,6 +97,38 @@ void LinkEditor::setManualKey(int key)
         s.manualKey = key;
         s.keySource = link::keySources::manual;
         s.locked = false;
+    });
+}
+
+void LinkEditor::setSync(double ms)
+{
+    update([ms](auto& s) { s.syncMs = juce::jlimit(-LinkProcessor::maxSyncMs, LinkProcessor::maxSyncMs, std::round(ms * 10.0) / 10.0); });
+}
+
+void LinkEditor::typeSync()
+{
+    sync.beginEdit(juce::String(processor.settings().syncMs, 1).trimCharactersAtEnd("0").trimCharactersAtEnd("."),
+                   "ms, + later (-46, 12.5)", [this](const juce::String& text) {
+                       const auto t = text.trim().replace(juce::CharPointer_UTF8("\xe2\x88\x92"), "-").removeCharacters("ms ");
+                       if (t.isEmpty() || ! t.containsOnly("+-.0123456789"))
+                           return false;
+                       setSync(t.getDoubleValue());
+                       return true;
+                   });
+}
+
+void LinkEditor::syncMenu()
+{
+    const double rate = st.sampleRate > 0.0 ? st.sampleRate : 48000.0;
+    const double latencyMs = st.latency * 1000.0 / rate;
+    juce::PopupMenu m;
+    m.addItem(1, "0 ms (the DAW compensates this plugin's latency)");
+    m.addItem(2, juce::String(-latencyMs, 1) + " ms (the DAW ignores it: the stream is late by the latency)");
+    m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&sync), [this, latencyMs](int r) {
+        if (r == 1)
+            setSync(0.0);
+        else if (r == 2)
+            setSync(-latencyMs);
     });
 }
 
@@ -166,6 +207,13 @@ void LinkEditor::timerCallback()
                                   : "Hold the current key (stop listening for changes)");
         lock->repaint();
     }
+    {
+        const double ms = s.syncMs;
+        const auto text = std::abs(ms) < 0.05 ? juce::String("0") : (ms > 0 ? "+" : juce::String(juce::CharPointer_UTF8("\xe2\x88\x92")))
+                                                                         + juce::String(std::abs(ms), 1).trimCharactersAtEnd("0").trimCharactersAtEnd(".");
+        sync.setText(text, std::abs(ms) < 0.05 ? theme::t1 : theme::accent);
+        sync.setSmall("MS");
+    }
     aux->setToggleState(s.aux, juce::dontSendNotification);
     input->setToggleState(s.passInput, juce::dontSendNotification);
     repaint(ringArea);
@@ -201,6 +249,7 @@ void LinkEditor::paint(juce::Graphics& g)
     cap(source, "SOURCE");
     cap(role, "ROLE");
     cap(output, "OUTPUT");
+    cap(sync, "SYNC");
 
     // Confidence ring: how sure the key is (LISTEN fills it as it hears more).
     {
@@ -237,7 +286,9 @@ void LinkEditor::paint(juce::Graphics& g)
         juce::String now = st.appRunning ? (st.nowPlaying.isNotEmpty() ? st.nowPlaying : juce::String("Nothing playing")) : juce::String("Passing audio through");
         g.drawText(now, t.removeFromTop(t.getHeight() / 2), juce::Justification::bottomLeft, true);
         g.setFont(theme::medium(9.0f));
-        juce::String info = st.appRunning ? "latency " + juce::String(st.latency) + " smp" : juce::String("Open the app to preview");
+        juce::String info = st.appRunning ? "latency " + juce::String(st.latency) + " smp"
+                                                + (st.sampleRate > 0.0 ? " (" + juce::String(st.latency * 1000.0 / st.sampleRate, 1) + " ms)" : juce::String())
+                                          : juce::String("Open the app to preview");
         if (st.underruns > 0)
         {
             g.setColour(theme::rec);
@@ -279,6 +330,9 @@ void LinkEditor::resized()
     l.removeFromTop(14);
     line = l.removeFromTop(lineH + 2);
     source.setBounds(line.withWidth(juce::jmin(line.getWidth(), source.idealWidth() + 4)));
+    l.removeFromTop(14);
+    line = l.removeFromTop(lineH);
+    sync.setBounds(line.removeFromLeft(118));
 
     auto rr = right.reduced(10, 12).withTrimmedLeft(52);
     line = rr.removeFromTop(lineH + 2);
