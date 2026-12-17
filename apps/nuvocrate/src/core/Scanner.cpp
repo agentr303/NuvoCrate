@@ -103,7 +103,7 @@ bool Scanner::waitUntilIdle(int timeoutMs)
         bool idle = false;
         {
             std::scoped_lock lock(queueMutex);
-            idle = queuedIds.empty() && inFlight.empty() && ! scanning.load() && ! rescanRequested.load();
+            idle = queuedIds.empty() && inFlight.empty() && ! scanning.load() && ! rescanRequested.load() && ! db.autoTagsStale();
         }
         if (idle)
         {
@@ -134,6 +134,14 @@ void Scanner::scanLoop()
     auto lastScan = std::chrono::steady_clock::now() - std::chrono::hours(1);
     while (! stopFlag)
     {
+        // The tag dictionary changed (or the library was tagged by an older one): read every name again, a batch at a
+        // time for up to a fifth of a second, so the browser's queries get the library in between.
+        if (db.autoTagsStale())
+        {
+            const auto sliceEnd = juce::Time::getMillisecondCounter() + 200;
+            while (! stopFlag && db.retagSome(250) && juce::Time::getMillisecondCounter() < sliceEnd)
+                juce::Thread::yield();
+        }
         const bool due = std::chrono::steady_clock::now() - lastScan > std::chrono::seconds(rescanSeconds.load());
         if (rescanRequested.exchange(false) || due)
         {
@@ -221,7 +229,7 @@ void Scanner::scanLoop()
         }
         flushResults();
         std::unique_lock lock(queueMutex);
-        scanCv.wait_for(lock, std::chrono::milliseconds(250), [this] { return stopFlag.load() || rescanRequested.load(); });
+        scanCv.wait_for(lock, std::chrono::milliseconds(db.autoTagsStale() ? 20 : 250), [this] { return stopFlag.load() || rescanRequested.load(); });
     }
 }
 

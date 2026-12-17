@@ -925,3 +925,106 @@ TEST("players: LEVEL MATCH scales what plays, and leaves the preview's DRAG at t
         CHECK_NEAR(back.getMagnitude(0, 0, back.getNumSamples()), src->audio.getMagnitude(0, 0, src->audio.getNumSamples()), 0.01);
     }
 }
+
+TEST("library: auto tags come with the scan, before analysis; hide, remove, rename, delete")
+{
+    TempLibrary lib;
+    const auto rootId = lib.db.addRoot(lib.root);
+    const auto locFor = [&](const juce::String& rel) { return *lib.db.locate(lib.root.getChildFile(rel)); };
+    const auto a = lib.db.upsertFile(rootId, locFor("Drums/Loops/Drum_Loop_No_Kick_124.wav"), "Drums/Loops", "Drum_Loop_No_Kick_124.wav", 10, 1, true);
+    const auto b = lib.db.upsertFile(rootId, locFor("Drums/Hats/Closed_Hat_01.wav"), "Drums/Hats", "Closed_Hat_01.wav", 10, 1, true);
+    auto da = lib.db.detail(a);
+    CHECK(da && da->row.status == SampleStatus::pending);
+    CHECK(da && da->autoTags.contains("Drums") && ! da->autoTags.contains("Kick"));
+
+    // Searchable by tag and by text at once.
+    Filter f;
+    f.tags.add("Hats");
+    CHECK(lib.db.queryIds(f).size() == 1);
+    Filter ft;
+    ft.text = "hats";
+    CHECK(lib.db.queryIds(ft).size() == 1);
+
+    // Hidden on one sample: gone from it, kept off when the names are read again, and given back.
+    lib.db.hideTag(a, "Drums");
+    da = lib.db.detail(a);
+    CHECK(da && ! da->autoTags.contains("Drums") && da->hiddenTags.contains("Drums"));
+    nuvo::analysis::TagDictionary other;
+    other.applyOverrides(juce::JSON::parse(R"({ "words": { "closed": "Closed" } })"));
+    lib.db.setTagDictionary(other);
+    CHECK(lib.db.autoTagsStale());
+    lib.db.retagAll();
+    CHECK(! lib.db.autoTagsStale());
+    da = lib.db.detail(a);
+    CHECK(da && ! da->autoTags.contains("Drums"));
+    auto db2 = lib.db.detail(b);
+    CHECK(db2 && db2->autoTags.contains("Closed") && db2->autoTags.contains("Hats"));
+    lib.db.unhideTag(a, "Drums");
+    da = lib.db.detail(a);
+    CHECK(da && da->autoTags.contains("Drums") && da->hiddenTags.isEmpty());
+
+    // A user tag of the same name as an auto tag: removing it leaves the auto tag.
+    lib.db.addTag(b, "Hats");
+    db2 = lib.db.detail(b);
+    CHECK(db2 && db2->userTags.contains("Hats") && ! db2->autoTags.contains("Hats"));
+    lib.db.removeTag(b, "Hats");
+    db2 = lib.db.detail(b);
+    CHECK(db2 && ! db2->userTags.contains("Hats") && db2->autoTags.contains("Hats"));
+
+    // Rename across the library: auto and user tags, hidden marks and smart collections follow; an existing name merges.
+    lib.db.addTag(a, "Hats");
+    const auto smart = lib.db.createCollection("Hats", 0, juce::JSON::toString(f.toVar(), true));
+    lib.db.renameTag("Hats", "Hi-Hats");
+    da = lib.db.detail(a);
+    db2 = lib.db.detail(b);
+    CHECK(da && da->userTags.contains("Hi-Hats") && ! da->userTags.contains("Hats"));
+    CHECK(db2 && db2->autoTags.contains("Hi-Hats") && ! db2->autoTags.contains("Hats"));
+    CHECK(lib.db.tagUseCount("Hats") == 0 && lib.db.tagUseCount("Hi-Hats") == 2);
+    for (const auto& c : lib.db.collections())
+        if (c.id == smart)
+            CHECK(Filter::fromVar(juce::JSON::parse(c.smartQuery)).tags == juce::StringArray("Hi-Hats"));
+    lib.db.renameTag("Closed", "Hi-Hats"); // merge
+    CHECK(lib.db.tagUseCount("Closed") == 0 && lib.db.tagUseCount("Hi-Hats") == 2);
+    ft.text = "hi-hats";
+    CHECK(lib.db.queryIds(ft).size() == 2);
+
+    // Delete: off every sample and out of smart collections.
+    lib.db.deleteTag("Hi-Hats");
+    CHECK(lib.db.tagUseCount("Hi-Hats") == 0);
+    CHECK(! lib.db.allTags().contains("Hi-Hats"));
+    for (const auto& c : lib.db.collections())
+        if (c.id == smart)
+            CHECK(Filter::fromVar(juce::JSON::parse(c.smartQuery)).tags.isEmpty());
+
+    // The dictionary the library was tagged with is remembered: reopening with it reads nothing again; a library
+    // object with another dictionary re-tags.
+    lib.db.close();
+    lib.db.open(lib.dbFile);
+    CHECK(! lib.db.autoTagsStale());
+    LibraryDatabase fresh;
+    fresh.open(lib.dbFile);
+    CHECK(fresh.autoTagsStale());
+    fresh.close();
+}
+
+TEST("library: a version 5 library gains hidden tags and re-tags from names once")
+{
+    TempLibrary lib;
+    const auto rootId = lib.db.addRoot(lib.root);
+    const auto id = lib.db.upsertFile(rootId, *lib.db.locate(lib.root.getChildFile("x/Kick_Loop_No_Kick.wav")), "x", "Kick_Loop_No_Kick.wav", 1, 1, true);
+    lib.db.close();
+    sqlite3* raw = nullptr;
+    CHECK(sqlite3_open(lib.dbFile.getFullPathName().toRawUTF8(), &raw) == SQLITE_OK);
+    // As a v5 library left it: no hidden_tags or meta, and a Kick tag from the old dictionary.
+    CHECK(sqlite3_exec(raw, ("DROP TABLE hidden_tags; DROP TABLE meta; INSERT OR IGNORE INTO tags(name) VALUES('Kick');"
+                            + juce::String("INSERT INTO sample_tags(sample_id, tag_id, auto) SELECT " + juce::String(id) + ", id, 1 FROM tags WHERE name='Kick'; PRAGMA user_version=5;")).toRawUTF8(),
+                       nullptr, nullptr, nullptr) == SQLITE_OK);
+    sqlite3_close(raw);
+    CHECK(lib.db.open(lib.dbFile));
+    CHECK(lib.db.autoTagsStale());
+    lib.db.retagAll();
+    const auto d = lib.db.detail(id);
+    CHECK(d && ! d->autoTags.contains("Kick")); // the old dictionary's tag; "no kick" keeps it off now
+    lib.db.hideTag(id, "Loop"); // the new table works
+    CHECK(lib.db.detail(id)->hiddenTags.contains("Loop"));
+}

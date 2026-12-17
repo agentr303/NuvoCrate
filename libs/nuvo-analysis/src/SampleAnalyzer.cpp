@@ -720,9 +720,10 @@ SampleInfo analyseSample(const juce::AudioBuffer<float>& audio, double sampleRat
         // The names say it first (a "Bass" hit is tonal however sharp its attack; a "Kick" is a drum however pitched),
         // then the sound: a clear, steady pitch is tonal, a sharp or noisy hit a drum.
         static const juce::StringArray drumTags { "Kick", "Snare", "Rim", "Clap", "Snap", "Hats", "Cymbal", "Ride", "Percussion",
-                                                  "Shaker", "Tom", "Tops", "Fill", "Drums", "Break", "Foley" };
+                                                  "Shaker", "Tom", "Tops", "Fill", "Drums", "Break", "Foley", "Field Recording" };
         static const juce::StringArray tonalTags { "Bass", "Sub", "Reese", "Synth", "Lead", "Pad", "Pluck", "Arp", "Stab", "Chords",
-                                                   "Keys", "Piano", "Organ", "Guitar", "Strings", "Brass", "Woodwind", "Bells" };
+                                                   "Keys", "Piano", "Organ", "Guitar", "Strings", "Brass", "Woodwind", "Bells",
+                                                   "Mallets", "Kalimba", "Mandolin", "Sitar", "Harp", "Melody", "Sequence" };
         const auto tagged = [&info](const juce::StringArray& set) {
             for (const auto& t : info.hints.tags)
                 if (set.contains(t))

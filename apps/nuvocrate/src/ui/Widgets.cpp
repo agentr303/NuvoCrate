@@ -18,6 +18,20 @@ juce::TextButton* makeKey(juce::Component& parent, juce::OwnedArray<juce::TextBu
     return b;
 }
 
+MenuKey* makeMenuKey(juce::Component& parent, juce::OwnedArray<juce::TextButton>& store, const juce::String& text,
+                     const juce::String& tooltip, const juce::String& icon)
+{
+    auto* b = new MenuKey(text);
+    store.add(b);
+    if (tooltip.isNotEmpty())
+        b->setTooltip(tooltip);
+    if (icon.isNotEmpty())
+        b->getProperties().set(look::icon, icon);
+    b->setMouseCursor(juce::MouseCursor::PointingHandCursor);
+    parent.addAndMakeVisible(b);
+    return b;
+}
+
 void paintCaption(juce::Graphics& g, juce::Rectangle<int> r, const juce::String& text, juce::Colour c)
 {
     g.setFont(theme::caption(7.5f));

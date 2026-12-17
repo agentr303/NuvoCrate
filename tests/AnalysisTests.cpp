@@ -66,6 +66,65 @@ TEST("hints: tempo, key, bars and type from file names")
     CHECK(! h.key.has_value());
 }
 
+TEST("tags: phrases, joined words, negation, genres, user words and renames")
+{
+    const auto& d = TagDictionary::defaults();
+    const auto has = [](const juce::StringArray& tags, const char* t) { return tags.contains(t); };
+
+    // "no kick" keeps Kick off, wherever else the word is; the rest still tags.
+    auto t = d.tagsFor("ZEN_PAR_120_drum_no_kick_spiritual.wav", "loops/drum_loops/drum_loops_no_kick");
+    CHECK(has(t, "Drums") && ! has(t, "Kick"));
+    t = d.tagsFor("Top_Loop_NoKick_124.wav");
+    CHECK(has(t, "Tops") && ! has(t, "Kick"));
+    t = d.tagsFor("Drum Loop without Hi Hat 01.wav");
+    CHECK(has(t, "Drums") && ! has(t, "Hats"));
+    CHECK(has(d.tagsFor("Kick_Tight_04.wav"), "Kick"));
+
+    // Phrases, longest first; a phrase that is a genre gives nothing.
+    t = d.tagsFor("024 Full Mix 138bpm G - PROGTRANCE Zenhiser.wav");
+    CHECK(has(t, "Full Mix"));
+    CHECK(has(d.tagsFor("ZEN_SONI_120_music_loop_michal_G#min.wav"), "Music"));
+    CHECK(has(d.tagsFor("Closed Hi Hat 03.wav"), "Hats"));
+    t = d.tagsFor("Kick Drum 01.wav");
+    CHECK(has(t, "Kick") && ! has(t, "Drums"));
+    t = d.tagsFor("Synth 01.wav", "Bass House Essentials/Synths");
+    CHECK(has(t, "Synth") && ! has(t, "Bass"));
+    CHECK(has(d.tagsFor("01 Song Starter 140bpm Dmin.wav"), "Song Starter"));
+
+    // Joined words: every piece known, at least one a tag word.
+    CHECK(has(d.tagsFor("PML_Organica_3_TimbaleLoop_122BPM_008.wav"), "Percussion"));
+    CHECK(has(d.tagsFor("PML_Organica_05_OpenHat_Loop_013.wav"), "Hats"));
+    CHECK(has(d.tagsFor("GrandPiano_C.wav"), "Piano"));
+    t = d.tagsFor("BongoFill_04.wav");
+    CHECK(has(t, "Percussion") && has(t, "Fill"));
+    t = d.tagsFor("FoleyClapLayerLoop_02.wav");
+    CHECK(has(t, "Foley") && has(t, "Clap"));
+    CHECK(d.tagsFor("Spiritual_Journey.wav").isEmpty());  // no word reads as a tag
+    CHECK(d.tagsFor("Padded_Tomorrow.wav").isEmpty());    // "pad" and "tom" inside other words are not tags
+    CHECK(has(d.tagsFor("NoiseKick_01.wav"), "Noise"));    // "no" at the start of "noise" is not a negation
+    CHECK(has(d.tagsFor("NoiseKick_01.wav"), "Kick"));
+    CHECK(has(d.tagsFor("OE2_100_F#_Pro_WarmChords.wav"), "Chords"));    // CamelCase
+    CHECK(! has(d.tagsFor("Perc_Loop_NoKick.wav"), "Kick"));
+    CHECK(has(d.tagsFor("HiHat_Open_02.wav"), "Hats"));
+    CHECK(! has(d.tagsFor("Bass Pad.wav", "Kit 1 RootKey F 130bpm/Bass"), "Keys")); // the musical key
+    CHECK(! has(d.tagsFor("Synth_One_Shot_Key_C.wav"), "Keys"));
+    CHECK(has(d.tagsFor("010_122_key_loop_01_organic_f#.wav"), "Keys"));
+
+    // The user's layer: new words, a word taken away, renames (and removal), more negations.
+    TagDictionary mine;
+    const auto fingerprint = mine.fingerprint();
+    mine.applyOverrides(juce::JSON::parse(R"({ "words": { "spiritual": "Mood", "tape": "", "lo-fi drums": "Dusty" },
+                                               "renames": { "Hats": "Hi-Hats", "Tops": "" }, "negations": [ "ohne" ] })"));
+    CHECK(mine.fingerprint() != fingerprint);
+    CHECK(has(mine.tagsFor("Spiritual_Journey.wav"), "Mood"));
+    CHECK(! has(mine.tagsFor("Tape_Hiss.wav"), "Tape"));
+    CHECK(has(mine.tagsFor("Lo-Fi Drums 90.wav"), "Dusty"));
+    t = mine.tagsFor("Hat_Top_Loop.wav");
+    CHECK(has(t, "Hi-Hats") && ! has(t, "Hats") && ! has(t, "Tops"));
+    CHECK(! has(mine.tagsFor("Loop ohne Kick.wav"), "Kick"));
+    CHECK(mine.renamed("hats") == "Hi-Hats");
+}
+
 // ---- Loop tempo ------------------------------------------------------------------------------------------------------
 TEST("loop tempo: drum loops at common tempos, 1 to 4 bars, 44.1 and 48 kHz")
 {

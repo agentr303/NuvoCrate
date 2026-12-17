@@ -8,6 +8,10 @@
 //       allowing octave errors), the MIREX weighted key score (1 same, 0.5 fifth, 0.3 relative, 0.2 parallel) and the
 //       key errors by kind and by the stage that read the key. The key is read from the audio only (a key in the file
 //       name is not used), so a set labelled from file names scores the detector. --results writes one line per file.
+//   nuvocrate-cli --tag-names <names.tsv> [--dictionary tag-dictionary.json]
+//       The auto tags for each line "folders<TAB>file name" (folders under the watched root, '/' separated), printed as
+//       "folders<TAB>file name<TAB>Tag, Tag". With --dictionary, the user's words, renames and removals are laid over the
+//       built-in words, as the app does. For tuning the tag dictionary against a library's names.
 //   nuvocrate-cli --pitch-bench <labels.csv> [--jobs N] [--results out.csv]
 //       Scores one-shot pitch: the one-shot pitch tracker and the full analysis (with its chord
 //       and metadata fallbacks), by category. CSV columns: path,truth,category; truth "midi:45.1" (the note, octave
@@ -376,6 +380,24 @@ int main(int argc, char* argv[])
     for (int i = 1; i < argc; ++i)
         args.add(juce::CharPointer_UTF8(argv[i]));
 
+    if (const int i = args.indexOf("--tag-names"); i >= 0 && i + 1 < args.size())
+    {
+        TagDictionary dictionary;
+        if (const int j = args.indexOf("--dictionary"); j >= 0 && j + 1 < args.size())
+            dictionary.applyOverrides(juce::JSON::parse(juce::File::getCurrentWorkingDirectory().getChildFile(args[j + 1]).loadFileAsString()));
+        juce::StringArray lines;
+        juce::File::getCurrentWorkingDirectory().getChildFile(args[i + 1]).readLines(lines);
+        for (const auto& line : lines)
+        {
+            if (line.trim().isEmpty())
+                continue;
+            const auto folders = line.upToFirstOccurrenceOf("\t", false, false);
+            const auto name = line.fromFirstOccurrenceOf("\t", false, false);
+            std::cout << (folders + "\t" + name + "\t" + dictionary.tagsFor(name, folders).joinIntoString(", ")).toRawUTF8() << "\n";
+        }
+        return 0;
+    }
+
     AnalysisOptions options;
     if (const int i = args.indexOf("--range-low"); i >= 0 && i + 1 < args.size())
         options.tempoRangeLow = args[i + 1].getDoubleValue();
@@ -445,6 +467,7 @@ int main(int argc, char* argv[])
     std::cout << "nuvocrate-cli " << NC_VERSION_STRING << "\n"
               << "  --analyze <file or folder> [--json] [--range-low 88]\n"
               << "  --benchmark <labels.csv> [--range-low 88] [--jobs N] [--results out.csv]\n"
-              << "  --pitch-bench <labels.csv> [--jobs N] [--results out.csv]\n";
+              << "  --pitch-bench <labels.csv> [--jobs N] [--results out.csv]\n"
+              << "  --tag-names <names.tsv> [--dictionary tag-dictionary.json]\n";
     return 1;
 }

@@ -55,8 +55,21 @@ public:
 
     std::function<void()> onPlayersChanged; // a voice loaded or stopped
 
+    // ---- Tag dictionary ----
+    // The user's words, renames and removals (tag-dictionary.json in the data folder), laid over the built-in words.
+    // Changing it re-tags the library from the names, in the background (no audio is read).
+    [[nodiscard]] juce::File tagDictionaryFile() const { return options.dataFolder.getChildFile("tag-dictionary.json"); }
+    // Reads the file (writing a starter one when there is none). Returns an error to show, or "" when it was read.
+    juce::String reloadTagDictionary();
+    // Across the library, and for what the names give from now on (the dictionary gets the rename).
+    void renameTag(const juce::String& from, const juce::String& to);
+    void deleteTag(const juce::String& tag);
+
 private:
     void loadVoice(int voice, const SampleRow& row, bool start);
+    void setTagRename(const juce::String& from, const juce::String& to); // "" removes the tag
+    void saveTagOverrides();
+    juce::var tagOverrides;
     void updateNowPlaying();
 
     Options options;

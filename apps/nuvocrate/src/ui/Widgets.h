@@ -4,6 +4,7 @@
 // panel), a tray of keys for short choices, a well for a value with - / +, and the waveform view.
 
 #include <optional>
+#include <utility>
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -14,6 +15,40 @@ namespace nuvocrate
 {
 juce::TextButton* makeKey(juce::Component& parent, juce::OwnedArray<juce::TextButton>& store, const juce::String& text,
                           const juce::String& tooltip = {}, const juce::String& icon = {});
+
+// A key that also answers a right-click (ctrl-click on a Mac) with onMenu, without clicking or toggling.
+class MenuKey : public juce::TextButton
+{
+public:
+    using juce::TextButton::TextButton;
+    std::function<void()> onMenu;
+    void mouseDown(const juce::MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu() && onMenu)
+        {
+            menuDown = true;
+            onMenu();
+            return;
+        }
+        juce::TextButton::mouseDown(e);
+    }
+    void mouseDrag(const juce::MouseEvent& e) override
+    {
+        if (! menuDown)
+            juce::TextButton::mouseDrag(e);
+    }
+    void mouseUp(const juce::MouseEvent& e) override
+    {
+        if (std::exchange(menuDown, false))
+            return;
+        juce::TextButton::mouseUp(e);
+    }
+
+private:
+    bool menuDown = false;
+};
+MenuKey* makeMenuKey(juce::Component& parent, juce::OwnedArray<juce::TextButton>& store, const juce::String& text,
+                     const juce::String& tooltip = {}, const juce::String& icon = {});
 
 // A titled panel.
 class Module : public juce::Component

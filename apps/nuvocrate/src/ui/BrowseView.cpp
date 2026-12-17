@@ -588,6 +588,106 @@ FindPanel::FindPanel(BrowseView& o) : Module("FIND"), owner(o)
     refreshTags();
 }
 
+// ---- Tag menus (FIND's chips and the inspector's) ---------------------------------------------------------------------
+namespace
+{
+enum class TagRole { filter, user, autoTag };
+
+void filterByTag(BrowseView& owner, const juce::String& tag, bool on)
+{
+    if (on)
+        owner.filter.tags.addIfNotAlreadyThere(tag, true);
+    else
+        owner.filter.tags.removeString(tag, true);
+    owner.find.syncFromFilter();
+    owner.filterChanged();
+}
+
+void renameTagDialog(BrowseView& owner, const juce::String& tag)
+{
+    auto* w = new juce::AlertWindow("Rename tag",
+                                    "Renames \"" + tag + "\" on every sample and in smart collections. File and folder names that "
+                                    "gave it give the new name from now on. A name already in use merges the two tags.",
+                                    juce::MessageBoxIconType::NoIcon);
+    w->addTextEditor("name", tag);
+    w->addButton("Rename", 1, juce::KeyPress(juce::KeyPress::returnKey));
+    w->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    juce::Component::SafePointer<BrowseView> safe(&owner);
+    w->enterModalState(true, juce::ModalCallbackFunction::create([safe, w, tag](int r) {
+        const auto to = w->getTextEditorContents("name").trim();
+        if (r != 1 || safe == nullptr || to.isEmpty() || to == tag)
+            return;
+        safe->core.renameTag(tag, to);
+        auto& tags = safe->filter.tags;
+        if (const int i = tags.indexOf(tag, true); i >= 0)
+        {
+            tags.remove(i);
+            tags.addIfNotAlreadyThere(to, true);
+        }
+        safe->find.syncFromFilter();
+        safe->detailChanged();
+    }), true);
+}
+
+void deleteTagDialog(BrowseView& owner, const juce::String& tag)
+{
+    const int count = owner.core.db.tagUseCount(tag);
+    auto* w = new juce::AlertWindow("Delete tag",
+                                    "Takes \"" + tag + "\" off " + juce::String(count) + (count == 1 ? " sample" : " samples")
+                                        + " and out of smart collections. File and folder names stop giving it (the tag "
+                                          "dictionary lists it under renames, to undo). The files are not touched.",
+                                    juce::MessageBoxIconType::NoIcon);
+    w->addButton("Delete", 1);
+    w->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    juce::Component::SafePointer<BrowseView> safe(&owner);
+    w->enterModalState(true, juce::ModalCallbackFunction::create([safe, tag](int r) {
+        if (r != 1 || safe == nullptr)
+            return;
+        safe->core.deleteTag(tag);
+        safe->filter.tags.removeString(tag, true);
+        safe->find.syncFromFilter();
+        safe->detailChanged();
+    }), true);
+}
+
+void showTagMenu(BrowseView& owner, juce::Component* target, const juce::String& tag, TagRole role, juce::int64 sampleId)
+{
+    const bool filtering = owner.filter.tags.contains(tag, true);
+    juce::PopupMenu m;
+    m.addSectionHeader(tag);
+    m.addItem(1, filtering ? "Stop filtering by this tag" : "Only samples tagged " + tag);
+    if (role == TagRole::user)
+        m.addItem(2, "Remove from this sample");
+    if (role == TagRole::autoTag)
+        m.addItem(3, "Hide on this sample");
+    m.addSeparator();
+    m.addItem(4, "Rename tag...");
+    m.addItem(5, "Delete tag from library...");
+    juce::Component::SafePointer<BrowseView> safe(&owner);
+    m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(target), [safe, tag, filtering, sampleId](int r) {
+        if (safe == nullptr)
+            return;
+        auto& o = *safe;
+        if (r == 1)
+            filterByTag(o, tag, ! filtering);
+        else if (r == 2)
+        {
+            o.core.db.removeTag(sampleId, tag);
+            o.detailChanged();
+        }
+        else if (r == 3)
+        {
+            o.core.db.hideTag(sampleId, tag);
+            o.detailChanged();
+        }
+        else if (r == 4)
+            renameTagDialog(o, tag);
+        else if (r == 5)
+            deleteTagDialog(o, tag);
+    });
+}
+} // namespace
+
 void FindPanel::changed() { owner.filterChanged(); }
 
 void FindPanel::syncFromFilter()
@@ -624,7 +724,8 @@ void FindPanel::refreshTags()
     tagChips.clear();
     for (const auto& t : tags)
     {
-        auto* chip = makeKey(tagRow, tagChips, t, "Only samples tagged " + t);
+        auto* chip = makeMenuKey(tagRow, tagChips, t, "Only samples tagged " + t + ". Right-click to rename or delete the tag.");
+        chip->onMenu = [this, chip] { showTagMenu(owner, chip, chip->getButtonText(), TagRole::filter, 0); };
         chip->getProperties().set(look::chip, true);
         chip->setClickingTogglesState(true);
         chip->setToggleState(owner.filter.tags.contains(t), juce::dontSendNotification);
@@ -1558,7 +1659,8 @@ void InspectorPanel::showSample(const std::optional<SampleRow>& row)
         favourite->getProperties().set(look::litColour, static_cast<juce::int64>(theme::slotB.getARGB()));
         for (const auto& t : detail->userTags)
         {
-            auto* chip = makeKey(*this, tagChips, t, "Your tag. Click to remove.", "x");
+            auto* chip = makeMenuKey(*this, tagChips, t, "Your tag. Click to remove; right-click for more.", "x");
+            chip->onMenu = [this, chip, t] { showTagMenu(owner, chip, t, TagRole::user, detail ? detail->row.id : 0); };
             chip->getProperties().set(look::chip, true);
             chip->onClick = [this, t] {
                 if (detail)
@@ -1570,13 +1672,26 @@ void InspectorPanel::showSample(const std::optional<SampleRow>& row)
         }
         for (const auto& t : detail->autoTags)
         {
-            auto* chip = makeKey(*this, tagChips, t, "Read from the file and folder names");
+            auto* chip = makeMenuKey(*this, tagChips, t,
+                                     "Read from the file and folder names. Click to filter by it; right-click to hide it on this "
+                                     "sample, rename or delete it.");
+            chip->onMenu = [this, chip, t] { showTagMenu(owner, chip, t, TagRole::autoTag, detail ? detail->row.id : 0); };
             chip->getProperties().set(look::chip, true);
             chip->getProperties().set(look::dim, true);
+            chip->onClick = [this, t] { filterByTag(owner, t, true); };
+        }
+        for (const auto& t : detail->hiddenTags)
+        {
+            auto* chip = makeKey(*this, tagChips, t, "Hidden on this sample (its names give it). Click to show it again.", "plus");
+            chip->getProperties().set(look::chip, true);
+            chip->getProperties().set(look::dim, true);
+            chip->setAlpha(0.6f);
             chip->onClick = [this, t] {
-                owner.filter.tags.addIfNotAlreadyThere(t);
-                owner.find.syncFromFilter();
-                owner.filterChanged();
+                if (detail)
+                {
+                    owner.core.db.unhideTag(detail->row.id, t);
+                    owner.detailChanged();
+                }
             };
         }
         setTitle("INSPECTOR", {}, r.status == SampleStatus::pending ? "analysing" : juce::String());
@@ -1846,6 +1961,8 @@ void BrowseView::timerCallback()
         left << juce::String(juce::CharPointer_UTF8("  \xc2\xb7""  analysing ")) << pending;
     else if (p.scanning)
         left << juce::String(juce::CharPointer_UTF8("  \xc2\xb7""  scanning ")) << p.currentFolder;
+    if (core.db.autoTagsStale())
+        left << juce::String(juce::CharPointer_UTF8("  \xc2\xb7""  reading tags from names"));
     const auto st = core.session.state();
     juce::String right = st.linked ? "linked to " + st.host : juce::String("no DAW linked");
     if (st.underruns > 0)

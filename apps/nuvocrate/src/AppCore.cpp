@@ -8,6 +8,7 @@ AppCore::AppCore(const Options& o) : options(o)
 {
     formats.registerBasicFormats();
     db.open(options.dataFolder.getChildFile("library.db"));
+    reloadTagDictionary();
     if (options.loadSettings)
         session.loadSettings();
     scanner.setTempoRangeLow(session.settings().tempoRangeLow);
@@ -42,6 +43,112 @@ AppCore::~AppCore()
     scanner.stop();
     link.stop();
     engine.stopAll();
+}
+
+// ---- Tag dictionary -----------------------------------------------------------------------------------------------------
+namespace
+{
+juce::var emptyTagOverrides()
+{
+    auto* o = new juce::DynamicObject();
+    o->setProperty("about", "NuvoCrate's tag dictionary: your own words, renames and removals, laid over the built-in words. "
+                            "Edit and save, then press RELOAD in Settings (or restart NuvoCrate); the library is tagged again "
+                            "from the file and folder names. "
+                            "words: a word or phrase in names -> the tag it gives (\"\" for none), e.g. \"djembe\": \"Percussion\". "
+                            "renames: a tag -> another (\"\" removes it), e.g. \"Hats\": \"Hi-Hats\". "
+                            "negations: words that keep the next word's tag off, as \"no\" does in \"drum_loop_no_kick\".");
+    o->setProperty("words", juce::var(new juce::DynamicObject()));
+    o->setProperty("renames", juce::var(new juce::DynamicObject()));
+    o->setProperty("negations", juce::Array<juce::var>());
+    return juce::var(o);
+}
+
+juce::DynamicObject* section(juce::var& overrides, const char* name)
+{
+    auto* root = overrides.getDynamicObject();
+    if (root == nullptr)
+        return nullptr;
+    if (root->getProperty(name).getDynamicObject() == nullptr)
+        root->setProperty(name, juce::var(new juce::DynamicObject()));
+    return root->getProperty(name).getDynamicObject();
+}
+} // namespace
+
+juce::String AppCore::reloadTagDictionary()
+{
+    const auto file = tagDictionaryFile();
+    juce::String error;
+    juce::var parsed;
+    if (! file.existsAsFile())
+    {
+        parsed = emptyTagOverrides();
+        file.getParentDirectory().createDirectory();
+        file.replaceWithText(juce::JSON::toString(parsed));
+    }
+    else
+    {
+        const auto result = juce::JSON::parse(file.loadFileAsString(), parsed);
+        if (result.failed() || parsed.getDynamicObject() == nullptr)
+        {
+            error = "tag-dictionary.json could not be read (" + (result.failed() ? result.getErrorMessage() : juce::String("not an object"))
+                    + "); the last words read stay in use.";
+            parsed = tagOverrides.isObject() ? tagOverrides : emptyTagOverrides();
+        }
+    }
+    tagOverrides = parsed;
+    nuvo::analysis::TagDictionary dictionary;
+    dictionary.applyOverrides(tagOverrides);
+    db.setTagDictionary(dictionary);
+    return error;
+}
+
+void AppCore::setTagRename(const juce::String& from, const juce::String& to)
+{
+    if (! tagOverrides.isObject())
+        tagOverrides = emptyTagOverrides();
+    auto* renames = section(tagOverrides, "renames");
+    if (renames == nullptr)
+        return;
+    juce::NamedValueSet updated;
+    for (const auto& p : renames->getProperties())
+    {
+        const auto key = p.name.toString();
+        if (key.equalsIgnoreCase(from) || (to.isNotEmpty() && key.equalsIgnoreCase(to)))
+            continue; // replaced below; and the new name is not itself renamed away
+        updated.set(p.name, p.value.toString().equalsIgnoreCase(from) ? juce::var(to) : p.value); // a chain ending at `from`
+    }
+    updated.set(juce::Identifier(from), to);
+    renames->clear();
+    for (const auto& p : updated)
+        renames->setProperty(p.name, p.value);
+}
+
+void AppCore::saveTagOverrides()
+{
+    tagDictionaryFile().replaceWithText(juce::JSON::toString(tagOverrides));
+    nuvo::analysis::TagDictionary dictionary;
+    dictionary.applyOverrides(tagOverrides);
+    db.setTagDictionary(dictionary);
+}
+
+void AppCore::renameTag(const juce::String& fromName, const juce::String& toName)
+{
+    const auto from = fromName.trim(), to = toName.trim();
+    if (from.isEmpty() || to.isEmpty() || from == to)
+        return;
+    db.renameTag(from, to);
+    setTagRename(from, to);
+    saveTagOverrides();
+}
+
+void AppCore::deleteTag(const juce::String& tagName)
+{
+    const auto tag = tagName.trim();
+    if (tag.isEmpty())
+        return;
+    db.deleteTag(tag);
+    setTagRename(tag, {});
+    saveTagOverrides();
 }
 
 void AppCore::loadVoice(int voice, const SampleRow& row, bool start)

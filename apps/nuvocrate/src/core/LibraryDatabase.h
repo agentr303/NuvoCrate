@@ -20,6 +20,7 @@
 #include <juce_core/juce_core.h>
 
 #include <nuvo/analysis/SampleAnalyzer.h>
+#include <nuvo/analysis/SampleHints.h>
 
 struct sqlite3;
 struct sqlite3_stmt;
@@ -68,6 +69,7 @@ struct SampleDetail
     std::array<std::uint8_t, 256> overview {};
     std::array<float, 32> features {};
     juce::StringArray userTags, autoTags;
+    juce::StringArray hiddenTags; // auto tags the user took off this sample
     std::vector<juce::int64> collections;
     double pinnedBpm = 0.0;
     int pinnedKey = -1;
@@ -220,8 +222,26 @@ public:
     void notePlayed(juce::int64 id);
     void noteDragged(juce::int64 id);
     void addTag(juce::int64 id, const juce::String& tag);
-    void removeTag(juce::int64 id, const juce::String& tag);
+    void removeTag(juce::int64 id, const juce::String& tag); // a user tag; an auto tag of the same name stays
+    // Takes an auto tag off one sample, and keeps it off when the names are read again; unhideTag gives it back.
+    void hideTag(juce::int64 id, const juce::String& tag);
+    void unhideTag(juce::int64 id, const juce::String& tag);
     juce::StringArray allTags(int limit = 60); // most used first
+    int tagUseCount(const juce::String& tag);
+    // Across the library: user tags, hidden marks and smart collections' filters move to `to` (merged when `to` exists),
+    // and so do auto tags already given. (What the names give in future follows the dictionary: AppCore adds the
+    // rename there.) deleteTag takes the tag off every sample and out of smart collections.
+    void renameTag(const juce::String& from, const juce::String& to);
+    void deleteTag(const juce::String& tag);
+
+    // ---- Auto tags ----
+    // The words -> tags dictionary. Auto tags are read from a file's name and folders when the scanner first sees it
+    // (no analysis needed). When the dictionary differs from the one the library was last tagged with, every sample is
+    // read again, a batch at a time (retagSome, called by the scanner), keeping user and hidden tags.
+    void setTagDictionary(const nuvo::analysis::TagDictionary& dictionary);
+    [[nodiscard]] bool autoTagsStale() const { return retagPending.load(); }
+    bool retagSome(int batch = 500); // true while there is more to do
+    void retagAll();
     void pinBpm(juce::int64 id, double bpm);   // 0 unpins
     void pinKey(juce::int64 id, int key);      // -1 unpins
 
@@ -254,7 +274,10 @@ private:
     void bump() { changes.fetch_add(1); }
     void bumpStructure() { structureChanges.fetch_add(1); changes.fetch_add(1); }
     juce::int64 tagId(const juce::String& tag);
-    void setAutoTags(juce::int64 sample, const juce::StringArray& tags);
+    bool applyAutoTags(juce::int64 sample, const juce::String& folder, const juce::String& name); // true when changed
+    void rewriteSmartTags(const juce::String& from, const juce::String& to); // "" removes
+    juce::String metaValue(const juce::String& key);
+    void setMetaValue(const juce::String& key, const juce::String& value);
     void refreshFts(juce::int64 sample);
     SampleRow readRow(sqlite3_stmt*) const;
     std::vector<SampleRow> select(const Filter&, std::vector<juce::int64>* idsOnly);
@@ -266,6 +289,9 @@ private:
     std::map<juce::int64, juce::File> volumeRoots;       // volume id -> current root (mounted only)
     std::map<juce::int64, juce::int64> serialToVolume;
     std::atomic<juce::int64> changes { 0 }, structureChanges { 0 };
+    nuvo::analysis::TagDictionary tagDictionary;
+    std::atomic<bool> retagPending { false };
+    juce::int64 retagCursor = 0;
     std::vector<double> sortedEnergy;
     juce::int64 energyAt = -1;
     struct FeatureCache

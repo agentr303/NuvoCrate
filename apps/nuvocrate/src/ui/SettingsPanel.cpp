@@ -73,6 +73,21 @@ SettingsPanel::SettingsPanel(AppCore& c)
                 core.db.exportJson(fc.getResult());
         });
     };
+    editTags = makeKey(*this, keys, "EDIT WORDS...", "Open the tag dictionary (a JSON file) in your text editor: your own words, renames and removals");
+    editTags->onClick = [this] {
+        if (! core.tagDictionaryFile().existsAsFile())
+            core.reloadTagDictionary(); // writes the starter file
+        if (! core.tagDictionaryFile().startAsProcess())
+            core.tagDictionaryFile().revealToUser();
+    };
+    reloadTags = makeKey(*this, keys, "RELOAD", "Read the tag dictionary again after editing it; the library is tagged again from the names");
+    reloadTags->onClick = [this] {
+        const auto error = core.reloadTagDictionary();
+        tagStatus = error.isNotEmpty() ? error
+                    : core.db.autoTagsStale() ? juce::String("Read. Tagging the library again from the names...")
+                                              : juce::String("Read. No tags changed.");
+        repaint(tagsArea);
+    };
     monitor = makeKey(*this, keys, "HEAR IN APP TOO", "While linked, also play the preview through this app's own audio device (it normally goes only to the DAW)");
     monitor->setClickingTogglesState(true);
     monitor->setToggleState(core.session.settings().monitorInApp, juce::dontSendNotification);
@@ -104,7 +119,7 @@ SettingsPanel::SettingsPanel(AppCore& c)
     };
     addAndMakeVisible(audio);
     refresh();
-    setSize(760, 670);
+    setSize(760, 740);
 }
 
 void SettingsPanel::refresh()
@@ -142,6 +157,7 @@ void SettingsPanel::paint(juce::Graphics& g)
                                      std::tuple { previewArea, "PREVIEW", "how samples play while you browse" },
                                      std::tuple { lookArea, "LOOK", "the app's colours" },
                                      std::tuple { renderArea, "RENDERS", "" },
+                                     std::tuple { tagsArea, "TAGS", "words in file and folder names give tags; yours are never changed" },
                                      std::tuple { linkArea, "LINK", "" } })
     {
         theme::paintModule(g, area.toFloat());
@@ -150,6 +166,13 @@ void SettingsPanel::paint(juce::Graphics& g)
     g.setFont(theme::medium(11.0f));
     g.setColour(theme::t2);
     g.drawText(core.renderFolder().getFullPathName(), renderArea.reduced(10, 0).withTrimmedTop(26).withHeight(20), juce::Justification::centredLeft, true);
+    {
+        auto line = tagsArea.reduced(10, 0).withTrimmedTop(26).withHeight(theme::keyHeight).withTrimmedRight(190);
+        const auto text = tagStatus.isNotEmpty() ? tagStatus
+                          : core.db.autoTagsStale() ? juce::String("Tagging the library from the names...")
+                                                    : core.tagDictionaryFile().getFullPathName();
+        g.drawText(text, line, juce::Justification::centredLeft, true);
+    }
     const auto st = core.session.state();
     juce::String linkText = core.link.isListening() ? "Listening on 127.0.0.1:" + juce::String(link::defaultPort) + ". " : "Couldn't open the local port (another NuvoCrate running?). ";
     const auto inst = core.link.instances();
@@ -211,6 +234,9 @@ void SettingsPanel::timerCallback()
         refresh(); // folder counts
     wasScanning = busy;
     repaint(scanStatusArea);
+    if (tagStatus.startsWith("Read. Tagging") && ! core.db.autoTagsStale())
+        tagStatus = "Read. The library is tagged with the new words.";
+    repaint(tagsArea);
 }
 
 void SettingsPanel::resized()
@@ -260,6 +286,14 @@ void SettingsPanel::resized()
         c.removeFromLeft(4);
         clearCache->setBounds(c.removeFromLeft(120));
         exportJson->setBounds(c.removeFromRight(140));
+    }
+    r.removeFromTop(6);
+    tagsArea = r.removeFromTop(64);
+    {
+        auto c = tagsArea.reduced(8, 0).withTrimmedTop(26).withHeight(theme::keyHeight);
+        reloadTags->setBounds(c.removeFromRight(70));
+        c.removeFromRight(4);
+        editTags->setBounds(c.removeFromRight(110));
     }
     r.removeFromTop(6);
     audioArea = r;

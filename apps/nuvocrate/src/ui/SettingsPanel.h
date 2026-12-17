@@ -31,11 +31,12 @@ private:
     juce::OwnedArray<juce::TextButton> keys;
     juce::TextButton *addFolder = nullptr, *removeFolder = nullptr, *rescan = nullptr, *chooseDrag = nullptr, *clearCache = nullptr,
                      *exportJson = nullptr, *monitor = nullptr,
-                     *levelMatch = nullptr, *firstSound = nullptr;
+                     *levelMatch = nullptr, *firstSound = nullptr, *editTags = nullptr, *reloadTags = nullptr;
+    juce::String tagStatus;
     Tray range { { "70-140", "80-160", "88-176", "100-200" }, 2 };
     Tray lookTray { { "MONO", "STANDARD", "NEON" } };
     juce::AudioDeviceSelectorComponent audio;
     std::unique_ptr<juce::FileChooser> chooser;
-    juce::Rectangle<int> foldersArea, audioArea, analysisArea, renderArea, linkArea, previewArea, lookArea;
+    juce::Rectangle<int> foldersArea, audioArea, analysisArea, renderArea, linkArea, previewArea, lookArea, tagsArea;
 };
 } // namespace nuvocrate

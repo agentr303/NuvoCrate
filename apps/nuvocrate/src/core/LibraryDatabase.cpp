@@ -12,7 +12,7 @@ namespace nuvocrate
 {
 namespace
 {
-constexpr int schemaVersion = 5;
+constexpr int schemaVersion = 6;
 
 // RAII statement.
 class Stmt
@@ -178,6 +178,8 @@ bool LibraryDatabase::open(const juce::File& file)
         return false;
     }
     refreshVolumes();
+    retagCursor = 0;
+    retagPending = metaValue("tag_dictionary") != tagDictionary.fingerprint();
     bump();
     return true;
 }
@@ -254,9 +256,24 @@ COMMIT;
         version = 4;
     }
     if (version == 4)
+    {
         // v5: a one-shot's two notes, when it is two (analysis version 5 fills them in).
-        return exec("BEGIN; ALTER TABLE samples ADD COLUMN lower_midi REAL DEFAULT -1; ALTER TABLE samples ADD COLUMN upper_midi REAL DEFAULT -1;"
-                    " PRAGMA user_version=5; COMMIT;");
+        if (! exec("BEGIN; ALTER TABLE samples ADD COLUMN lower_midi REAL DEFAULT -1; ALTER TABLE samples ADD COLUMN upper_midi REAL DEFAULT -1;"
+                   " PRAGMA user_version=5; COMMIT;"))
+            return false;
+        version = 5;
+    }
+    if (version == 5)
+        // v6: auto tags the user took off one sample (kept off when the names are read again), and small key/value
+        // state (which tag dictionary the auto tags were last read with).
+        return exec(R"SQL(
+BEGIN;
+CREATE TABLE IF NOT EXISTS hidden_tags(sample_id INTEGER NOT NULL REFERENCES samples(id) ON DELETE CASCADE,
+    tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE, PRIMARY KEY(sample_id, tag_id));
+CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
+PRAGMA user_version=6;
+COMMIT;
+)SQL");
     const char* schema = R"SQL(
 BEGIN;
 CREATE TABLE IF NOT EXISTS volumes(id INTEGER PRIMARY KEY, serial INTEGER UNIQUE NOT NULL, label TEXT, last_root TEXT);
@@ -300,7 +317,10 @@ CREATE TABLE IF NOT EXISTS collection_items(collection_id INTEGER NOT NULL REFER
     sample_id INTEGER NOT NULL REFERENCES samples(id) ON DELETE CASCADE, added INTEGER,
     PRIMARY KEY(collection_id, sample_id));
 CREATE VIRTUAL TABLE IF NOT EXISTS samples_fts USING fts5(name, folder, tags, tokenize='unicode61 remove_diacritics 2', prefix='1 2 3');
-PRAGMA user_version=5;
+CREATE TABLE IF NOT EXISTS hidden_tags(sample_id INTEGER NOT NULL REFERENCES samples(id) ON DELETE CASCADE,
+    tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE, PRIMARY KEY(sample_id, tag_id));
+CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
+PRAGMA user_version=6;
 COMMIT;
 )SQL";
     return exec(schema);
@@ -478,6 +498,8 @@ juce::int64 LibraryDatabase::upsertFile(juce::int64 rootId, const Location& loc,
         {
             Stmt u(db, "UPDATE samples SET size=?, mtime=?, status=0, version=0, root_id=?, folder=?, name=? WHERE id=?");
             u.bind(1, size).bind(2, mtime).bind(3, rootId).bind(4, folder).bind(5, name).bind(6, id).run();
+            applyAutoTags(id, folder, name);
+            refreshFts(id);
         }
     }
     else
@@ -486,6 +508,7 @@ juce::int64 LibraryDatabase::upsertFile(juce::int64 rootId, const Location& loc,
         ins.bind(1, loc.volumeId).bind(2, loc.relPath).bind(3, rootId).bind(4, folder).bind(5, name).bind(6, size).bind(7, mtime)
             .bind(8, juce::Time::currentTimeMillis()).run();
         id = sqlite3_last_insert_rowid(db);
+        applyAutoTags(id, folder, name); // searchable by tag at once, long before its analysis
         refreshFts(id);
     }
     bumpStructure();
@@ -592,6 +615,7 @@ bool LibraryDatabase::relocate(juce::int64 oldId, juce::int64 newId)
                           : "UPDATE samples SET volume_id=?, rel_path=?, root_id=?, folder=?, name=?, size=?, mtime=?, "
                             "status=CASE WHEN version>0 AND error IS NULL THEN 1 WHEN version>0 THEN 2 ELSE 0 END WHERE id=?");
         ok = u.bind(1, volumeId).bind(2, relPath).bind(3, rootId).bind(4, folder).bind(5, name).bind(6, size).bind(7, mtime).bind(8, oldId).run();
+        applyAutoTags(oldId, folder, name);
         refreshFts(oldId);
     });
     bumpStructure();
@@ -736,8 +760,7 @@ void LibraryDatabase::storeAnalyses(const std::vector<AnalysisResult>& results)
         blobs.bindBlob(5, i.tone.data(), static_cast<int>(i.tone.size()));
         blobs.run();
         blobs.reset();
-        setAutoTags(r.id, i.hints.tags);
-        refreshFts(r.id);
+        refreshFts(r.id); // the key's name and code are searchable (the tags were read when the file was scanned)
     }
     if (outer)
         exec("COMMIT");
@@ -754,16 +777,114 @@ juce::int64 LibraryDatabase::tagId(const juce::String& tag)
     return q.step() ? q.i64(0) : 0;
 }
 
-void LibraryDatabase::setAutoTags(juce::int64 sample, const juce::StringArray& tags)
+bool LibraryDatabase::applyAutoTags(juce::int64 sample, const juce::String& folder, const juce::String& name)
 {
+    juce::StringArray current, user, hidden;
+    {
+        Stmt q(db, "SELECT t.name, st.auto FROM sample_tags st JOIN tags t ON t.id=st.tag_id WHERE st.sample_id=?");
+        q.bind(1, sample);
+        while (q.step())
+            (q.i32(1) != 0 ? current : user).add(q.text(0));
+        Stmt h(db, "SELECT t.name FROM hidden_tags h JOIN tags t ON t.id=h.tag_id WHERE h.sample_id=?");
+        h.bind(1, sample);
+        while (h.step())
+            hidden.add(h.text(0));
+    }
+    juce::StringArray want;
+    for (const auto& t : tagDictionary.tagsFor(name, folder))
+        if (! hidden.contains(t, true) && ! user.contains(t, true))
+            want.addIfNotAlreadyThere(t, true);
+    const auto key = [](juce::StringArray a) {
+        for (auto& t : a)
+            t = t.toLowerCase();
+        a.sort(false);
+        return a.joinIntoString("\n");
+    };
+    if (key(want) == key(current))
+        return false;
     Stmt del(db, "DELETE FROM sample_tags WHERE sample_id=? AND auto=1");
     del.bind(1, sample).run();
     Stmt ins(db, "INSERT OR IGNORE INTO sample_tags(sample_id, tag_id, auto) VALUES(?,?,1)");
-    for (const auto& t : tags)
+    for (const auto& t : want)
     {
         ins.bind(1, sample).bind(2, tagId(t));
         ins.run();
         ins.reset();
+    }
+    return true;
+}
+
+juce::String LibraryDatabase::metaValue(const juce::String& key)
+{
+    Stmt q(db, "SELECT value FROM meta WHERE key=?");
+    q.bind(1, key);
+    return q.step() ? q.text(0) : juce::String();
+}
+
+void LibraryDatabase::setMetaValue(const juce::String& key, const juce::String& value)
+{
+    Stmt u(db, "INSERT INTO meta(key, value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value");
+    u.bind(1, key).bind(2, value).run();
+}
+
+void LibraryDatabase::setTagDictionary(const nuvo::analysis::TagDictionary& dictionary)
+{
+    std::scoped_lock lock(mutex);
+    tagDictionary = dictionary;
+    if (db == nullptr)
+        return;
+    if (retagPending.load() || metaValue("tag_dictionary") != tagDictionary.fingerprint())
+    {
+        retagCursor = 0;
+        retagPending = true;
+    }
+}
+
+bool LibraryDatabase::retagSome(int batch)
+{
+    std::scoped_lock lock(mutex);
+    if (db == nullptr || ! retagPending.load())
+        return false;
+    struct Item
+    {
+        juce::int64 id;
+        juce::String folder, name;
+    };
+    std::vector<Item> items;
+    {
+        Stmt q(db, "SELECT id, folder, name FROM samples WHERE id>? ORDER BY id LIMIT ?");
+        q.bind(1, retagCursor).bind(2, batch);
+        while (q.step())
+            items.push_back({ q.i64(0), q.text(1), q.text(2) });
+    }
+    if (items.empty())
+    {
+        setMetaValue("tag_dictionary", tagDictionary.fingerprint());
+        retagPending = false;
+        bump();
+        return false;
+    }
+    bool any = false;
+    transaction([&] {
+        for (const auto& it : items)
+        {
+            if (applyAutoTags(it.id, it.folder, it.name))
+            {
+                refreshFts(it.id);
+                any = true;
+            }
+            retagCursor = it.id;
+        }
+    });
+    if (any)
+        bump();
+    return true;
+}
+
+void LibraryDatabase::retagAll()
+{
+    while (retagSome(2000))
+    {
     }
 }
 
@@ -799,7 +920,154 @@ void LibraryDatabase::removeTag(juce::int64 id, const juce::String& tag)
     std::scoped_lock lock(mutex);
     Stmt del(db, "DELETE FROM sample_tags WHERE sample_id=? AND tag_id=(SELECT id FROM tags WHERE name=?)");
     del.bind(1, id).bind(2, tag).run();
+    Stmt q(db, "SELECT folder, name FROM samples WHERE id=?");
+    q.bind(1, id);
+    if (q.step())
+        applyAutoTags(id, q.text(0), q.text(1)); // the names may give it: it stays as an auto tag
     refreshFts(id);
+    bump();
+}
+
+void LibraryDatabase::hideTag(juce::int64 id, const juce::String& tag)
+{
+    std::scoped_lock lock(mutex);
+    if (tag.trim().isEmpty())
+        return;
+    const auto t = tagId(tag.trim());
+    Stmt ins(db, "INSERT OR IGNORE INTO hidden_tags(sample_id, tag_id) VALUES(?,?)");
+    ins.bind(1, id).bind(2, t).run();
+    Stmt del(db, "DELETE FROM sample_tags WHERE sample_id=? AND tag_id=? AND auto=1");
+    del.bind(1, id).bind(2, t).run();
+    refreshFts(id);
+    bump();
+}
+
+void LibraryDatabase::unhideTag(juce::int64 id, const juce::String& tag)
+{
+    std::scoped_lock lock(mutex);
+    Stmt del(db, "DELETE FROM hidden_tags WHERE sample_id=? AND tag_id=(SELECT id FROM tags WHERE name=?)");
+    del.bind(1, id).bind(2, tag).run();
+    Stmt q(db, "SELECT folder, name FROM samples WHERE id=?");
+    q.bind(1, id);
+    if (q.step())
+        applyAutoTags(id, q.text(0), q.text(1));
+    refreshFts(id);
+    bump();
+}
+
+int LibraryDatabase::tagUseCount(const juce::String& tag)
+{
+    std::scoped_lock lock(mutex);
+    Stmt q(db, "SELECT count(*) FROM sample_tags st JOIN tags t ON t.id=st.tag_id WHERE t.name=?");
+    q.bind(1, tag);
+    return q.step() ? q.i32(0) : 0;
+}
+
+void LibraryDatabase::rewriteSmartTags(const juce::String& from, const juce::String& to)
+{
+    std::vector<std::pair<juce::int64, juce::String>> changed;
+    {
+        Stmt q(db, "SELECT id, smart_query FROM collections WHERE smart_query IS NOT NULL AND smart_query<>''");
+        while (q.step())
+        {
+            auto f = Filter::fromVar(juce::JSON::parse(q.text(1)));
+            juce::StringArray tags;
+            bool hit = false;
+            for (const auto& t : f.tags)
+            {
+                if (t.equalsIgnoreCase(from))
+                {
+                    hit = true;
+                    if (to.isNotEmpty())
+                        tags.addIfNotAlreadyThere(to, true);
+                }
+                else
+                    tags.addIfNotAlreadyThere(t, true);
+            }
+            if (! hit)
+                continue;
+            f.tags = tags;
+            changed.emplace_back(q.i64(0), juce::JSON::toString(f.toVar(), true));
+        }
+    }
+    Stmt u(db, "UPDATE collections SET smart_query=? WHERE id=?");
+    for (const auto& [id, json] : changed)
+    {
+        u.bind(1, json).bind(2, id);
+        u.run();
+        u.reset();
+    }
+}
+
+void LibraryDatabase::renameTag(const juce::String& fromName, const juce::String& toName)
+{
+    std::scoped_lock lock(mutex);
+    const auto from = fromName.trim(), to = toName.trim();
+    if (from.isEmpty() || to.isEmpty() || from == to)
+        return;
+    juce::int64 fromId = 0;
+    {
+        Stmt q(db, "SELECT id FROM tags WHERE name=?");
+        q.bind(1, from);
+        if (q.step())
+            fromId = q.i64(0);
+    }
+    transaction([&] {
+        if (fromId != 0 && from.equalsIgnoreCase(to))
+        {
+            Stmt u(db, "UPDATE tags SET name=? WHERE id=?"); // the same tag, written another way
+            u.bind(1, to).bind(2, fromId).run();
+        }
+        else if (fromId != 0)
+        {
+            const auto toId = tagId(to);
+            std::vector<juce::int64> affected;
+            {
+                Stmt q(db, "SELECT sample_id FROM sample_tags WHERE tag_id=?");
+                q.bind(1, fromId);
+                while (q.step())
+                    affected.push_back(q.i64(0));
+            }
+            // A user tag wins over an auto tag where a sample has both.
+            Stmt mv(db, "INSERT INTO sample_tags(sample_id, tag_id, auto) SELECT sample_id, ?, auto FROM sample_tags WHERE tag_id=? "
+                        "ON CONFLICT(sample_id, tag_id) DO UPDATE SET auto=min(auto, excluded.auto)");
+            mv.bind(1, toId).bind(2, fromId).run();
+            Stmt mh(db, "INSERT OR IGNORE INTO hidden_tags(sample_id, tag_id) SELECT sample_id, ? FROM hidden_tags WHERE tag_id=?");
+            mh.bind(1, toId).bind(2, fromId).run();
+            Stmt d1(db, "DELETE FROM sample_tags WHERE tag_id=?");
+            d1.bind(1, fromId).run();
+            Stmt d2(db, "DELETE FROM hidden_tags WHERE tag_id=?");
+            d2.bind(1, fromId).run();
+            Stmt d3(db, "DELETE FROM tags WHERE id=?");
+            d3.bind(1, fromId).run();
+            for (auto id : affected)
+                refreshFts(id);
+        }
+        rewriteSmartTags(from, to);
+    });
+    bump();
+}
+
+void LibraryDatabase::deleteTag(const juce::String& tagName)
+{
+    std::scoped_lock lock(mutex);
+    const auto tag = tagName.trim();
+    if (tag.isEmpty())
+        return;
+    transaction([&] {
+        std::vector<juce::int64> affected;
+        {
+            Stmt q(db, "SELECT st.sample_id FROM sample_tags st JOIN tags t ON t.id=st.tag_id WHERE t.name=?");
+            q.bind(1, tag);
+            while (q.step())
+                affected.push_back(q.i64(0));
+        }
+        Stmt d(db, "DELETE FROM tags WHERE name=?"); // sample_tags and hidden_tags rows go with it (ON DELETE CASCADE)
+        d.bind(1, tag).run();
+        for (auto id : affected)
+            refreshFts(id);
+        rewriteSmartTags(tag, {});
+    });
     bump();
 }
 
@@ -1002,15 +1270,23 @@ std::vector<SampleRow> LibraryDatabase::select(const Filter& f, std::vector<juce
 
     if (f.text.trim().isNotEmpty())
     {
+        // Words split where the index splits them: "hi-hat" and "lo-fi" are two words each, as tags and names are indexed.
+        // A quoted run stays one phrase.
         juce::StringArray words;
         words.addTokens(f.text.trim(), " ", "\"");
         words.removeEmptyStrings();
         juce::StringArray terms;
-        for (auto w : words)
+        for (const auto& w : words)
         {
-            w = w.removeCharacters("\"*():^+-");
-            if (w.isNotEmpty())
-                terms.add("\"" + w + "\"*");
+            const bool quoted = w.startsWithChar('"');
+            juce::StringArray parts;
+            parts.addTokens(w.removeCharacters("\"").replaceCharacters("*():^+-_/.,", "           "), " ", {});
+            parts.removeEmptyStrings();
+            if (quoted && ! parts.isEmpty())
+                terms.add("\"" + parts.joinIntoString(" ") + "\"*");
+            else
+                for (const auto& p : parts)
+                    terms.add("\"" + p + "\"*");
         }
         if (! terms.isEmpty())
         {
@@ -1219,6 +1495,10 @@ std::optional<SampleDetail> LibraryDatabase::detail(juce::int64 id)
     t.bind(1, id);
     while (t.step())
         (t.i32(1) != 0 ? d.autoTags : d.userTags).add(t.text(0));
+    Stmt h(db, "SELECT t.name FROM hidden_tags h JOIN tags t ON t.id=h.tag_id WHERE h.sample_id=? ORDER BY t.name");
+    h.bind(1, id);
+    while (h.step())
+        d.hiddenTags.add(h.text(0));
     Stmt c(db, "SELECT collection_id FROM collection_items WHERE sample_id=?");
     c.bind(1, id);
     while (c.step())

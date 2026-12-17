@@ -356,6 +356,22 @@ Built and tested on Windows (Visual Studio 2026, JUCE 9.0.1). Everything below h
   Key matching: a keyed sample fits only the session's key or its relative (the same Camelot number), and otherwise
   moves to that key in its own mode, even when a neighbour on the wheel is nearer (Am in Dbm: +4, not -1 to Abm);
   the session key shows its name with its code ("8A Am > 12A Dbm +4").
+- **Auto tags (2026-12-18, schema v6):** tags are read from a file's name and folders when the scanner first sees it,
+  not after its analysis, so a new pack is found by tag at once. The dictionary (`TagDictionary` in
+  `nuvo/analysis/SampleHints.h`) reads phrases of up to four words, longest first ("full mix", "hi hat", "song
+  starter"; a genre such as "bass house" or "drum and bass" gives no tag), CamelCase and joined words whose pieces are
+  all known ("WarmChords", "timbaleloop", "openhat", "grandpiano"), and negation ("drum_loop_no_kick", "NoKick",
+  "without hi hat" keep that tag off). "Key" followed by a note ("Key F#", "RootKey F") is the musical key, not Keys.
+  The user's words, renames and removals live in `tag-dictionary.json` in the data folder (Settings, TAGS: EDIT
+  WORDS... and RELOAD); when the dictionary changes, the scanner re-reads every name in batches (no audio), keeping
+  user tags. In the inspector, right-click a tag to hide an auto tag on that sample (kept off on re-reads, given back
+  by clicking its faded chip), and in FIND or the inspector to rename (an existing name merges) or delete a tag across
+  the library; renames and deletes also go into the dictionary and into smart collections' filters. Search now splits
+  words on punctuation as the index does ("hi-hat", "lo-fi"). On the owner's library (24,356 samples): samples
+  without a tag 2,625 -> 540; 578 wrong Kick tags (names saying "no kick") and 164 wrong Keys (a folder "Key F#") gone;
+  re-tagging the whole library takes about 2 s. `nuvocrate_cli --tag-names` prints the tags for a list of names, to
+  tune the dictionary. Not done: embedded genre and pack metadata (WAV `IGNR`, ID3 `TCON`), tag groups, exclusion
+  chips, tagging several rows at once (the results list selects one row).
 - **Schema v2:** waveform, features and onsets live in `sample_data`, out of the rows the browser scans. A v1 → v2
   migration is in `LibraryDatabase::migrate` (no v1 library exists outside tests).
 
