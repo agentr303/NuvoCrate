@@ -94,6 +94,8 @@ private:
     BrowseView& owner;
     juce::TextEditor search;
     Tray type { { "ALL", "LOOPS", "ONE-SHOTS" } };
+    Tray tagGroup { { "ALL", "SOUND", "ROLE", "FEEL", "GENRE", "OTHER" } };
+    juce::String groupShown; // "" all, else a group id ("sound", ...)
     juce::TextEditor bpmMin, bpmMax;
     juce::OwnedArray<juce::TextButton> keys, barKeys, tagChips;
     juce::TextButton *keyButton = nullptr, *fits = nullptr, *energy = nullptr, *clear = nullptr, *save = nullptr;

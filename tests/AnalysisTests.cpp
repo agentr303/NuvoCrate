@@ -11,6 +11,7 @@
 #include <nuvo/analysis/OneShotPitch.h>
 #include <nuvo/analysis/PlaybackRender.h>
 #include <nuvo/analysis/SampleFile.h>
+#include <nuvo/analysis/TextMetadata.h>
 #include <nuvo/analysis/rk/KeyTypes.h>
 
 using namespace nuvo::analysis;
@@ -123,6 +124,203 @@ TEST("tags: phrases, joined words, negation, genres, user words and renames")
     CHECK(has(t, "Hi-Hats") && ! has(t, "Hats") && ! has(t, "Tops"));
     CHECK(! has(mine.tagsFor("Loop ohne Kick.wav"), "Kick"));
     CHECK(mine.renamed("hats") == "Hi-Hats");
+}
+
+// ---- Genre and other words in the files ---------------------------------------------------------------------------
+namespace
+{
+void putBE32(juce::MemoryBlock& b, juce::uint32 v)
+{
+    const juce::uint8 x[4] { juce::uint8(v >> 24), juce::uint8(v >> 16), juce::uint8(v >> 8), juce::uint8(v) };
+    b.append(x, 4);
+}
+void putLE32(juce::MemoryBlock& b, juce::uint32 v)
+{
+    const juce::uint8 x[4] { juce::uint8(v), juce::uint8(v >> 8), juce::uint8(v >> 16), juce::uint8(v >> 24) };
+    b.append(x, 4);
+}
+void putSyncsafe(juce::MemoryBlock& b, juce::uint32 v)
+{
+    const juce::uint8 x[4] { juce::uint8((v >> 21) & 0x7f), juce::uint8((v >> 14) & 0x7f), juce::uint8((v >> 7) & 0x7f), juce::uint8(v & 0x7f) };
+    b.append(x, 4);
+}
+// An ID3v2 tag: frames of (id, encoding byte + text bytes).
+juce::MemoryBlock id3Tag(int major, const std::vector<std::pair<juce::String, juce::MemoryBlock>>& frames)
+{
+    juce::MemoryBlock body;
+    for (const auto& [id, data] : frames)
+    {
+        body.append(id.toRawUTF8(), 4);
+        if (major == 4)
+            putSyncsafe(body, static_cast<juce::uint32>(data.getSize()));
+        else
+            putBE32(body, static_cast<juce::uint32>(data.getSize()));
+        const juce::uint8 flags[2] {};
+        body.append(flags, 2);
+        body.append(data.getData(), data.getSize());
+    }
+    juce::MemoryBlock tag;
+    const juce::uint8 head[6] { 'I', 'D', '3', juce::uint8(major), 0, 0 };
+    tag.append(head, 6);
+    putSyncsafe(tag, static_cast<juce::uint32>(body.getSize()));
+    tag.append(body.getData(), body.getSize());
+    return tag;
+}
+juce::MemoryBlock textFrame(int encoding, const void* bytes, size_t n)
+{
+    juce::MemoryBlock b;
+    const juce::uint8 e = juce::uint8(encoding);
+    b.append(&e, 1);
+    b.append(bytes, n);
+    return b;
+}
+juce::MemoryBlock latinFrame(const char* text) { return textFrame(0, text, std::strlen(text)); }
+} // namespace
+
+TEST("metadata: genre, title and artist from WAV INFO and ID3, MP3, FLAC and Ogg comments, header only")
+{
+    juce::TemporaryFile dir("nc-meta-test");
+    const auto folder = dir.getFile();
+    folder.createDirectory();
+    const double rate = 44100.0;
+    const auto audio = nctest::noiseHit(0.2, rate);
+
+    // WAV with a LIST INFO chunk (JUCE writes it after the audio).
+    const auto wavFile = folder.getChildFile("info.wav");
+    {
+        std::unique_ptr<juce::OutputStream> out(wavFile.createOutputStream());
+        juce::WavAudioFormat wav;
+        auto writer = wav.createWriterFor(out, juce::AudioFormatWriterOptions {}.withSampleRate(rate).withNumChannels(1).withBitsPerSample(16)
+                                                    .withMetadata(juce::WavAudioFormat::riffInfoGenre, "Organic House / Progressive House")
+                                                    .withMetadata(juce::WavAudioFormat::riffInfoTitle, "Stratos")
+                                                    .withMetadata(juce::WavAudioFormat::riffInfoArtist, "Zenhiser"));
+        writer->writeFromAudioSampleBuffer(audio, 0, audio.getNumSamples());
+    }
+    auto m = readTextMetadata(wavFile);
+    CHECK_MSG(m.genre == "Organic House / Progressive House", m.genre);
+    CHECK(m.title == "Stratos" && m.artist == "Zenhiser");
+
+    // The same with an "id3 " chunk appended: ID3's genre wins, INFO fills what ID3 lacks.
+    {
+        juce::MemoryBlock bytes;
+        wavFile.loadFileAsData(bytes);
+        const auto tag = id3Tag(3, { { "TCON", latinFrame("Afro House") } });
+        bytes.append("id3 ", 4);
+        putLE32(bytes, static_cast<juce::uint32>(tag.getSize()));
+        bytes.append(tag.getData(), tag.getSize());
+        if (tag.getSize() & 1)
+            bytes.append("\0", 1);
+        const auto riffSize = static_cast<juce::uint32>(bytes.getSize() - 8);
+        std::memcpy(static_cast<char*>(bytes.getData()) + 4, &riffSize, 4); // little-endian host
+        wavFile.replaceWithData(bytes.getData(), bytes.getSize());
+    }
+    m = readTextMetadata(wavFile);
+    CHECK_MSG(m.genre == "Afro House", m.genre);
+    CHECK(m.title == "Stratos");
+
+    // An MP3's ID3v2.4 tag: UTF-8, two genres; a UTF-16 title; a comment.
+    {
+        const char genres[] = "House\0Deep House";
+        const juce::uint8 title[] { 0xff, 0xfe, 'L', 0, 'o', 0, 'o', 0, 'p', 0 }; // "Loop", UTF-16 LE with BOM
+        const char comm[] = "eng\0Made in Lisbon";
+        auto tag = id3Tag(4, { { "TCON", textFrame(3, genres, sizeof(genres) - 1) }, { "TIT2", textFrame(1, title, sizeof(title)) },
+                                { "COMM", textFrame(0, comm, sizeof(comm) - 1) } });
+        tag.append("\xff\xfb\x90\x00 not really audio", 22);
+        folder.getChildFile("tagged.mp3").replaceWithData(tag.getData(), tag.getSize());
+    }
+    m = readTextMetadata(folder.getChildFile("tagged.mp3"));
+    CHECK_MSG(m.genre == "House / Deep House", m.genre);
+    CHECK_MSG(m.title == "Loop", m.title);
+    CHECK_MSG(m.comment == "Made in Lisbon", m.comment);
+
+    // ID3v2.2 (three-letter frames).
+    {
+        juce::MemoryBlock tag;
+        const juce::uint8 head[6] { 'I', 'D', '3', 2, 0, 0 };
+        tag.append(head, 6);
+        const auto body = latinFrame("Breaks");
+        putSyncsafe(tag, static_cast<juce::uint32>(6 + body.getSize()));
+        const juce::uint8 fh[6] { 'T', 'C', 'O', 0, 0, juce::uint8(body.getSize()) };
+        tag.append(fh, 6);
+        tag.append(body.getData(), body.getSize());
+        m = {};
+        parseId3v2(tag, m);
+        CHECK_MSG(m.genre == "Breaks", m.genre);
+    }
+
+    // FLAC: a Vorbis comment block (the audio frames aren't needed to read it).
+    {
+        juce::MemoryBlock vc;
+        putLE32(vc, 4);
+        vc.append("test", 4);
+        putLE32(vc, 2);
+        const char* entries[] { "GENRE=Melodic Techno", "TITLE=Glacial" };
+        for (const auto* e : entries)
+        {
+            putLE32(vc, static_cast<juce::uint32>(std::strlen(e)));
+            vc.append(e, std::strlen(e));
+        }
+        juce::MemoryBlock flac;
+        flac.append("fLaC", 4);
+        const juce::uint8 streaminfo[4] { 0, 0, 0, 34 }; // STREAMINFO, 34 bytes, not the last block
+        flac.append(streaminfo, 4);
+        juce::MemoryBlock zeros(34, true);
+        flac.append(zeros.getData(), 34);
+        const juce::uint8 h[4] { 0x80 | 4, 0, juce::uint8(vc.getSize() >> 8), juce::uint8(vc.getSize()) }; // the last: the comment
+        flac.append(h, 4);
+        flac.append(vc.getData(), vc.getSize());
+        folder.getChildFile("x.flac").replaceWithData(flac.getData(), flac.getSize());
+    }
+    m = readTextMetadata(folder.getChildFile("x.flac"));
+    CHECK_MSG(m.genre == "Melodic Techno" && m.title == "Glacial", m.genre + " | " + m.title);
+
+    // Ogg Vorbis, written by JUCE with its comment.
+    {
+        const auto oggFile = folder.getChildFile("x.ogg");
+        std::unique_ptr<juce::OutputStream> out(oggFile.createOutputStream());
+        juce::OggVorbisAudioFormat ogg;
+        auto writer = ogg.createWriterFor(out, juce::AudioFormatWriterOptions {}.withSampleRate(rate).withNumChannels(1).withQualityOptionIndex(0)
+                                                   .withMetadata(juce::OggVorbisAudioFormat::id3genre, "Ambient"));
+        CHECK(writer != nullptr);
+        if (writer != nullptr)
+        {
+            writer->writeFromAudioSampleBuffer(audio, 0, audio.getNumSamples());
+            writer.reset();
+            m = readTextMetadata(oggFile);
+            CHECK_MSG(m.genre == "Ambient", m.genre);
+        }
+    }
+
+    // Nothing to read: an empty result, never a crash on a truncated or foreign file.
+    folder.getChildFile("junk.wav").replaceWithText("RIFF\x10\0\0\0WAVEjunk");
+    CHECK(readTextMetadata(folder.getChildFile("junk.wav")).isEmpty());
+    CHECK(readTextMetadata(folder.getChildFile("missing.wav")).isEmpty());
+    folder.deleteRecursively();
+}
+
+TEST("tags: genres split into tags; groups, built in and the user's")
+{
+    const auto& d = TagDictionary::defaults();
+    CHECK(d.genreTags("Organic House / Progressive House") == juce::StringArray({ "Organic House", "Progressive House" }));
+    CHECK(d.genreTags("Melodic House & Techno") == juce::StringArray("Melodic House & Techno"));
+    CHECK(d.genreTags("(13)House") == juce::StringArray("House"));
+    CHECK(d.genreTags("13").isEmpty() && d.genreTags("Other").isEmpty() && d.genreTags("").isEmpty());
+    CHECK(d.genreTags("Zenhiser Samples").isEmpty() && d.genreTags("www.loops.com").isEmpty());
+    CHECK(d.genreTags(juce::String(juce::CharPointer_UTF8("\xd0\x94\xd1\x80\xd1\x83\xd0\xb3\xd0\xbe\xd0\xb5"))).isEmpty()); // "Other", in Russian
+    CHECK(d.genreTags("House; house, Techno") == juce::StringArray({ "House", "Techno" }));
+    CHECK(d.groupFor("Kick") == "sound" && d.groupFor("kick") == "sound");
+    CHECK(d.groupFor("Full Mix") == "role" && d.groupFor("Acid") == "feel");
+    CHECK(d.groupFor("Organic House").isEmpty()); // the library knows it as a genre; the dictionary has no opinion
+    TagDictionary mine;
+    const auto before = mine.fingerprint();
+    mine.applyOverrides(juce::JSON::parse(R"({ "groups": { "Dusty": "feel", "Kick": "other", "X": "nonsense" },
+                                               "renames": { "Melodic House & Techno": "Melodic Techno" } })"));
+    CHECK(mine.groupFor("dusty") == "feel" && mine.groupFor("Kick") == "other" && mine.groupFor("X").isEmpty());
+    CHECK(mine.genreTags("Melodic House & Techno") == juce::StringArray("Melodic Techno"));
+    CHECK(mine.fingerprint() != before); // the rename changes tags; groups alone would not
+    TagDictionary groupsOnly;
+    groupsOnly.applyOverrides(juce::JSON::parse(R"({ "groups": { "Dusty": "feel" } })"));
+    CHECK(groupsOnly.fingerprint() == before);
 }
 
 // ---- Loop tempo ------------------------------------------------------------------------------------------------------

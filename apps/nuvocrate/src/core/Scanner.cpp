@@ -3,6 +3,7 @@
 #include <juce_cryptography/juce_cryptography.h>
 
 #include <nuvo/analysis/SampleFile.h>
+#include <nuvo/analysis/TextMetadata.h>
 
 namespace nuvocrate
 {
@@ -219,6 +220,22 @@ void Scanner::scanLoop()
                     }
                     db.setTones(tones);
                 }
+            }
+            // Genres from the files' own metadata (headers only, no audio): new and changed files, and libraries from
+            // before schema v7. A drive that is not connected is left for a later scan.
+            after = 0;
+            for (auto batch = db.ungenred(after, 200); ! batch.empty() && ! stopFlag; batch = db.ungenred(after, 200))
+            {
+                std::vector<std::pair<juce::int64, juce::String>> genres;
+                for (const auto& [id, file] : batch)
+                {
+                    after = id;
+                    if (stopFlag)
+                        break;
+                    if (file != juce::File() && file.existsAsFile())
+                        genres.emplace_back(id, nuvo::analysis::readTextMetadata(file).genre);
+                }
+                db.setGenres(genres);
             }
             {
                 std::scoped_lock lock(folderMutex);

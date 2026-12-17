@@ -9,5 +9,6 @@ target_sources(nuvo_analysis INTERFACE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SpiralAnalyzer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/OneShotPitch.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SampleAnalyzer.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/SampleFile.cpp)
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/SampleFile.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/TextMetadata.cpp)
 target_link_libraries(nuvo_analysis INTERFACE juce::juce_audio_formats juce::juce_audio_basics juce::juce_core)

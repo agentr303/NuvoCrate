@@ -64,6 +64,8 @@ public:
     // Across the library, and for what the names give from now on (the dictionary gets the rename).
     void renameTag(const juce::String& from, const juce::String& to);
     void deleteTag(const juce::String& tag);
+    // Puts a tag in a group ("sound", "role", "feel", "genre", "other"), in the dictionary so it stays.
+    void setTagGroup(const juce::String& tag, const juce::String& group);
 
 private:
     void loadVoice(int voice, const SampleRow& row, bool start);

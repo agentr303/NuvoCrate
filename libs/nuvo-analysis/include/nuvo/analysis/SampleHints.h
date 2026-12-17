@@ -276,6 +276,36 @@ inline const juce::StringArray& defaultTagFillers()
     return f;
 }
 
+// Tag groups, for FIND's tray: what makes the sound, its role in a track, its feel, its genre; "other" for the rest
+// (the user's own tags start there). Ids are stored; the tray shows them in capitals.
+inline const juce::StringArray& tagGroupIds()
+{
+    static const juce::StringArray g { "sound", "role", "feel", "genre", "other" };
+    return g;
+}
+
+inline const std::vector<TagRule>& defaultTagGroups() // tag -> group (TagRule's fields: tag, group)
+{
+    static const std::vector<TagRule> g {
+        { "Kick", "sound" }, { "Snare", "sound" }, { "Rim", "sound" }, { "Clap", "sound" }, { "Snap", "sound" }, { "Hats", "sound" },
+        { "Cymbal", "sound" }, { "Ride", "sound" }, { "Percussion", "sound" }, { "Shaker", "sound" }, { "Tom", "sound" },
+        { "Drums", "sound" }, { "Bass", "sound" }, { "Sub", "sound" }, { "808", "sound" }, { "Reese", "sound" }, { "Synth", "sound" },
+        { "Pad", "sound" }, { "Pluck", "sound" }, { "Stab", "sound" }, { "Drone", "sound" }, { "Keys", "sound" }, { "Piano", "sound" },
+        { "Organ", "sound" }, { "Guitar", "sound" }, { "Strings", "sound" }, { "Brass", "sound" }, { "Woodwind", "sound" },
+        { "Bells", "sound" }, { "Mallets", "sound" }, { "Kalimba", "sound" }, { "Mandolin", "sound" }, { "Sitar", "sound" },
+        { "Harp", "sound" }, { "Vocal", "sound" }, { "FX", "sound" }, { "Riser", "sound" }, { "Downlifter", "sound" },
+        { "Impact", "sound" }, { "Sweep", "sound" }, { "Noise", "sound" }, { "Atmosphere", "sound" }, { "Texture", "sound" },
+        { "Foley", "sound" }, { "Field Recording", "sound" },
+        { "Tops", "role" }, { "Fill", "role" }, { "Break", "role" }, { "Lead", "role" }, { "Arp", "role" }, { "Sequence", "role" },
+        { "Melody", "role" }, { "Chords", "role" }, { "Chop", "role" }, { "Phrase", "role" }, { "Full Mix", "role" },
+        { "Music", "role" }, { "Song Starter", "role" }, { "Construction Kit", "role" }, { "Stem", "role" }, { "Demo", "role" },
+        { "Groove", "role" },
+        { "Acid", "feel" }, { "909", "feel" }, { "707", "feel" }, { "606", "feel" }, { "Shuffle", "feel" }, { "Glitch", "feel" },
+        { "Lo-fi", "feel" }, { "Vinyl", "feel" }, { "Tape", "feel" }, { "Rolling", "feel" }, { "Ambient", "feel" },
+    };
+    return g;
+}
+
 inline const juce::StringArray& defaultTagNegations()
 {
     static const juce::StringArray n { "no", "without", "non", "minus", "sans" };
@@ -304,9 +334,14 @@ public:
     // The user's layer, as tag-dictionary.json holds it:
     //   { "words": { "djembe": "Percussion", "full mix": "Full Mix", "tape": "" },  word or phrase -> tag ("": none)
     //     "renames": { "Hats": "Hi-Hats", "Tape": "" },                             a tag the words give -> another ("": none)
-    //     "negations": [ "ohne" ] }                                                  more words that keep the next tag off
+    //     "negations": [ "ohne" ],                                                   more words that keep the next tag off
+    //     "groups": { "Dusty": "feel" } }                                            a tag's group (sound, role, feel, genre, other)
     void applyOverrides(const juce::var& json)
     {
+        if (auto* g = json.getProperty("groups", {}).getDynamicObject())
+            for (const auto& p : g->getProperties())
+                if (tagGroupIds().contains(p.value.toString().trim().toLowerCase()))
+                    groups[p.name.toString().trim().toLowerCase()] = p.value.toString().trim().toLowerCase();
         if (auto* w = json.getProperty("words", {}).getDynamicObject())
             for (const auto& p : w->getProperties())
                 setWord(p.name.toString(), p.value.toString().trim());
@@ -332,6 +367,58 @@ public:
         for (const auto& b : blocked)
             found.removeString(b);
         return found;
+    }
+
+    // A tag's group: the user's, else the built-in one; "" when neither says (the library keeps what it knows, such as
+    // "genre" for a genre read from the file, else "other").
+    [[nodiscard]] juce::String groupFor(const juce::String& tag) const
+    {
+        const auto key = tag.trim().toLowerCase();
+        if (const auto it = groups.find(key); it != groups.end())
+            return it->second;
+        static const std::map<juce::String, juce::String> builtIn = [] {
+            std::map<juce::String, juce::String> m;
+            for (const auto& r : defaultTagGroups())
+                m[juce::String(r.token).toLowerCase()] = r.tag;
+            return m;
+        }();
+        if (const auto it = builtIn.find(key); it != builtIn.end())
+            return it->second;
+        return {};
+    }
+
+    // The tags a file's own genre text gives ("Organic House / Progressive House" -> both), after the renames. Codes
+    // and placeholders ("(13)", "Other", "Unknown") give nothing.
+    [[nodiscard]] juce::StringArray genreTags(const juce::String& raw) const
+    {
+        juce::StringArray parts, out;
+        parts.addTokens(raw, "/;,|", "\"");
+        for (auto p : parts)
+        {
+            p = p.trim().unquoted().trim();
+            while (p.startsWithChar('(') && p.containsChar(')')) // ID3v1 codes: "(13)House" -> "House"
+                p = p.fromFirstOccurrenceOf(")", false, false).trim();
+            if (p.length() < 2 || p.length() > 40 || p.containsOnly("0123456789 ") || isPlaceholderGenre(p))
+                continue;
+            if (const auto tag = renamed(p); tag.isNotEmpty())
+                out.addIfNotAlreadyThere(tag, true);
+        }
+        return out;
+    }
+
+    // "Other" in a few languages, and a maker's name where a genre should be ("Zenhiser Samples", "www.x.com").
+    static bool isPlaceholderGenre(const juce::String& genre)
+    {
+        static const juce::StringArray placeholders { "other", "others", "unknown", "genre", "none", "misc", "various",
+                                                      "sonstiges", "andere", "autre", "autres", "otro", "otros", "altro",
+                                                      "outro", "overig", "inne",
+                                                      juce::String(juce::CharPointer_UTF8("\xd0\x94\xd1\x80\xd1\x83\xd0\xb3\xd0\xbe\xd0\xb5")) }; // Другое
+        if (placeholders.contains(genre.toLowerCase().trim()))
+            return true;
+        juce::StringArray words;
+        words.addTokens(genre.toLowerCase(), " ", {});
+        return words.contains("samples") || words.contains("sample") || words.contains("loops") || genre.containsIgnoreCase(".com")
+               || genre.containsIgnoreCase("www.");
     }
 
     // A tag after the user's renames ("" when removed).
@@ -498,6 +585,7 @@ private:
     std::map<juce::String, juce::String> words;    // lower-case word or phrase -> tag
     std::set<juce::String> fillers, negations;
     std::map<juce::String, juce::String> renames;  // lower-case tag -> tag
+    std::map<juce::String, juce::String> groups;   // lower-case tag -> group id (the user's); not in the fingerprint
     int maxPhrase = 1;
 };
 

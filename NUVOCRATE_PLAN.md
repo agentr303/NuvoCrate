@@ -370,8 +370,19 @@ Built and tested on Windows (Visual Studio 2026, JUCE 9.0.1). Everything below h
   words on punctuation as the index does ("hi-hat", "lo-fi"). On the owner's library (24,356 samples): samples
   without a tag 2,625 -> 540; 578 wrong Kick tags (names saying "no kick") and 164 wrong Keys (a folder "Key F#") gone;
   re-tagging the whole library takes about 2 s. `nuvocrate_cli --tag-names` prints the tags for a list of names, to
-  tune the dictionary. Not done: embedded genre and pack metadata (WAV `IGNR`, ID3 `TCON`), tag groups, exclusion
-  chips, tagging several rows at once (the results list selects one row).
+  tune the dictionary.
+- **Genres and tag groups (2026-12-18, schema v7):** the files' own genre is read from their headers only
+  (`nuvo/analysis/TextMetadata.h`: WAV LIST INFO `IGNR`, ID3v2.2-2.4 `TCON` in a WAV `id3 ` chunk, an AIFF `ID3 `
+  chunk or an MP3, FLAC and Ogg Vorbis comments; also title, artist and comment), by the scanner after each walk for
+  new and changed files and once for older libraries (`samples.genre`; NULL until read). A genre gives auto tags
+  ("Organic House / Progressive House" gives both; ID3 codes, "Other" in several languages and makers' names such as
+  "Zenhiser Samples" give none), renamed, hidden and re-read like name tags; the inspector shows GENRE. Every tag has
+  a group (`tags.grp`): SOUND, ROLE, FEEL, GENRE or OTHER, from the dictionary's built-in list, a genre's origin, or
+  the user (right-click a tag, Group; kept in `tag-dictionary.json` under "groups"; a renamed tag keeps its group).
+  FIND's tag row has a tray to show one group's chips. On the owner's library: 8,556 of 24,356 files carry a genre
+  (Organic House, Melodic Techno, Progressive Trance, Afro House...); the first genre pass read the whole library from
+  its drive in about 3.5 minutes in the background. Not done: exclusion chips, tagging several rows at once (the
+  results list selects one row), a pack facet.
 - **Schema v2:** waveform, features and onsets live in `sample_data`, out of the rows the browser scans. A v1 → v2
   migration is in `LibraryDatabase::migrate` (no v1 library exists outside tests).
 

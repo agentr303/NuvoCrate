@@ -584,6 +584,15 @@ FindPanel::FindPanel(BrowseView& o) : Module("FIND"), owner(o)
             owner.selectSource(Filter::Source::collection, id);
         }), true);
     };
+    tagGroup.setTooltips({ "The most used tags", "What makes the sound: kick, bass, piano, vocal, FX...",
+                           "Its part in a track: tops, fill, lead, chords, full mix, song starter...",
+                           "Its feel: acid, shuffle, lo-fi, tape...", "Genres, read from the files' own metadata",
+                           "Everything else, your own tags among them (right-click a tag to move it to a group)" });
+    tagGroup.onChange = [this](int i) {
+        groupShown = i == 0 ? juce::String() : nuvo::analysis::tagGroupIds()[i - 1];
+        refreshTags();
+    };
+    addAndMakeVisible(tagGroup);
     addAndMakeVisible(tagRow);
     refreshTags();
 }
@@ -660,6 +669,12 @@ void showTagMenu(BrowseView& owner, juce::Component* target, const juce::String&
         m.addItem(2, "Remove from this sample");
     if (role == TagRole::autoTag)
         m.addItem(3, "Hide on this sample");
+    juce::PopupMenu groups;
+    const auto current = owner.core.db.tagGroup(tag);
+    const auto& ids = nuvo::analysis::tagGroupIds();
+    for (int i = 0; i < ids.size(); ++i)
+        groups.addItem(20 + i, ids[i].substring(0, 1).toUpperCase() + ids[i].substring(1), true, ids[i] == current);
+    m.addSubMenu("Group", groups);
     m.addSeparator();
     m.addItem(4, "Rename tag...");
     m.addItem(5, "Delete tag from library...");
@@ -684,6 +699,11 @@ void showTagMenu(BrowseView& owner, juce::Component* target, const juce::String&
             renameTagDialog(o, tag);
         else if (r == 5)
             deleteTagDialog(o, tag);
+        else if (r >= 20 && r < 20 + nuvo::analysis::tagGroupIds().size())
+        {
+            o.core.setTagGroup(tag, nuvo::analysis::tagGroupIds()[r - 20]);
+            o.find.refreshTags();
+        }
     });
 }
 } // namespace
@@ -713,7 +733,7 @@ void FindPanel::syncFromFilter()
 
 void FindPanel::refreshTags()
 {
-    auto tags = owner.core.db.allTags(14);
+    auto tags = owner.core.db.allTags(groupShown.isEmpty() ? 14 : 24, groupShown);
     juce::StringArray current;
     for (auto* c : tagChips)
         current.add(c->getButtonText());
@@ -803,6 +823,8 @@ void FindPanel::resized()
     tags.removeFromRight(4);
     save->setBounds(tags.removeFromRight(50));
     tags.removeFromRight(8);
+    tagGroup.setBounds(tags.removeFromLeft(tagGroup.idealWidth() + 4).withSizeKeepingCentre(tagGroup.idealWidth() + 4, theme::keyHeight + 2));
+    tags.removeFromLeft(8);
     tagRow.setBounds(tags);
     int x = 0;
     for (auto* chip : tagChips)
@@ -1646,6 +1668,8 @@ void InspectorPanel::showSample(const std::optional<SampleRow>& row)
                                                                     : rk::camelotCode(r.hintKey) + "  " + rk::keyLongName(r.hintKey) });
         if (r.energyRaw > 0)
             facts.push_back({ "ENERGY", juce::String(owner.core.db.energyLevel(r.energyRaw)) + " / 10" });
+        if (detail->genre.isNotEmpty())
+            facts.push_back({ "GENRE", detail->genre });
         if (! detail->collections.empty())
         {
             juce::StringArray names;

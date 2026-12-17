@@ -25,7 +25,8 @@ endif()
 if(NC_BUILD_APP)
     # The app's core: library database, scanner, playback engine, link ring and server.
     juce_add_console_app(NuvoCrateCoreTests PRODUCT_NAME "NuvoCrateCoreTests")
-    target_sources(NuvoCrateCoreTests PRIVATE CoreTests.cpp LinkTests.cpp TestMain.cpp ${NC_CORE_SOURCES_ABS})
+    target_sources(NuvoCrateCoreTests PRIVATE CoreTests.cpp LinkTests.cpp TestMain.cpp ${NC_CORE_SOURCES_ABS}
+        ${CMAKE_SOURCE_DIR}/apps/nuvocrate/src/AppCore.cpp)
     target_include_directories(NuvoCrateCoreTests PRIVATE ${CMAKE_SOURCE_DIR}/apps/nuvocrate/src)
     target_compile_definitions(NuvoCrateCoreTests PRIVATE ${NC_COMMON_DEFS} JUCE_STANDALONE_APPLICATION=1 JUCE_MODAL_LOOPS_PERMITTED=1)
     target_link_libraries(NuvoCrateCoreTests PRIVATE nuvo_analysis nc_sqlite nc_link_shared juce::juce_audio_utils juce::juce_cryptography

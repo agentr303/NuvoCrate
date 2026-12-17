@@ -6,6 +6,7 @@
 
 #include <nuvo/analysis/rk/KeyTypes.h>
 
+#include "AppCore.h"
 #include "core/LibraryDatabase.h"
 #include "core/PlaybackEngine.h"
 #include "core/Scanner.h"
@@ -1027,4 +1028,109 @@ TEST("library: a version 5 library gains hidden tags and re-tags from names once
     CHECK(d && ! d->autoTags.contains("Kick")); // the old dictionary's tag; "no kick" keeps it off now
     lib.db.hideTag(id, "Loop"); // the new table works
     CHECK(lib.db.detail(id)->hiddenTags.contains("Loop"));
+}
+
+TEST("library: genres from the files become tags in the genre group; groups follow the dictionary")
+{
+    TempLibrary lib;
+    const auto rootId = lib.db.addRoot(lib.root);
+    const auto locFor = [&](const juce::String& rel) { return *lib.db.locate(lib.root.getChildFile(rel)); };
+    const auto a = lib.db.upsertFile(rootId, locFor("p/Kick_01.wav"), "p", "Kick_01.wav", 10, 1, true);
+    const auto b = lib.db.upsertFile(rootId, locFor("p/Pad_02.wav"), "p", "Pad_02.wav", 10, 1, true);
+
+    // Not read yet: both wait for the scanner's genre pass (offline paths come back as File() and are skipped).
+    CHECK(lib.db.ungenred(0, 10).size() == 2);
+    lib.db.setGenres({ { a, "Organic House / Progressive House" }, { b, "" } });
+    CHECK(lib.db.ungenred(0, 10).empty()); // "" counts as read
+    auto da = lib.db.detail(a);
+    CHECK(da && da->genre == "Organic House / Progressive House");
+    CHECK(da && da->autoTags.contains("Organic House") && da->autoTags.contains("Progressive House") && da->autoTags.contains("Kick"));
+    CHECK(lib.db.tagGroup("Organic House") == "genre" && lib.db.tagGroup("Kick") == "sound" && lib.db.tagGroup("Pad") == "sound");
+    CHECK(lib.db.allTags(20, "genre") == juce::StringArray({ "Organic House", "Progressive House" }));
+    CHECK(lib.db.allTags(20, "sound").contains("Pad") && ! lib.db.allTags(20, "sound").contains("Organic House"));
+    Filter f;
+    f.text = "organic";
+    CHECK(lib.db.queryIds(f).size() == 1);
+
+    // A genre tag can be hidden, and survives a re-tag from the names; user tags start in "other".
+    lib.db.hideTag(a, "Progressive House");
+    nuvo::analysis::TagDictionary other;
+    other.applyOverrides(juce::JSON::parse(R"({ "words": { "pad": "Pads" }, "groups": { "Organic House": "feel", "Mine": "role" } })"));
+    lib.db.setTagDictionary(other);
+    lib.db.retagAll();
+    da = lib.db.detail(a);
+    CHECK(da && da->autoTags.contains("Organic House") && ! da->autoTags.contains("Progressive House"));
+    CHECK(lib.db.tagGroup("Organic House") == "feel"); // the dictionary's group wins
+    CHECK(lib.db.tagGroup("Progressive House") == "genre");
+    lib.db.addTag(b, "Dusty");
+    lib.db.addTag(b, "Mine");
+    CHECK(lib.db.tagGroup("Dusty") == "other" && lib.db.tagGroup("Mine") == "role");
+
+    // A changed file is read again.
+    lib.db.upsertFile(rootId, locFor("p/Kick_01.wav"), "p", "Kick_01.wav", 11, 2, true);
+    CHECK(lib.db.ungenred(0, 10).size() == 1);
+}
+
+TEST("library: a version 6 library gains genres and tag groups")
+{
+    TempLibrary lib;
+    const auto rootId = lib.db.addRoot(lib.root);
+    const auto id = lib.db.upsertFile(rootId, *lib.db.locate(lib.root.getChildFile("x/Clap_Tight.wav")), "x", "Clap_Tight.wav", 1, 1, true);
+    lib.db.close();
+    sqlite3* raw = nullptr;
+    CHECK(sqlite3_open(lib.dbFile.getFullPathName().toRawUTF8(), &raw) == SQLITE_OK);
+    CHECK(sqlite3_exec(raw, "ALTER TABLE samples DROP COLUMN genre; ALTER TABLE tags DROP COLUMN grp; PRAGMA user_version=6;", nullptr, nullptr, nullptr)
+          == SQLITE_OK);
+    sqlite3_close(raw);
+    CHECK(lib.db.open(lib.dbFile));
+    CHECK(lib.db.tagGroup("Clap") == "sound");
+    CHECK(lib.db.ungenred(0, 10).size() == 1);
+    CHECK(lib.db.detail(id)->autoTags.contains("Clap"));
+}
+
+TEST("app: the tag dictionary file - starter, reload, rename keeps the group, groups, delete")
+{
+    juce::TemporaryFile dir("nc-app-tags");
+    const auto folder = dir.getFile();
+    folder.createDirectory();
+    {
+        AppCore::Options o;
+        o.dataFolder = folder;
+        o.openAudioDevice = false;
+        o.listenForLink = false;
+        o.loadSettings = false;
+        AppCore core(o);
+        core.scanner.stop();
+        CHECK(core.tagDictionaryFile().existsAsFile()); // the starter file
+        const auto root = folder.getChildFile("Samples");
+        root.getChildFile("Drums").createDirectory();
+        const auto rootId = core.db.addRoot(root);
+        const auto id = core.db.upsertFile(rootId, *core.db.locate(root.getChildFile("Drums/Hat_Closed.wav")), "Drums", "Hat_Closed.wav", 1, 1, true);
+        CHECK(core.db.detail(id)->autoTags.contains("Hats"));
+
+        core.renameTag("Hats", "Hi-Hats");
+        auto d = core.db.detail(id);
+        CHECK(d && d->autoTags.contains("Hi-Hats") && ! d->autoTags.contains("Hats"));
+        CHECK(core.db.tagGroup("Hi-Hats") == "sound");
+        core.db.retagAll(); // the dictionary now renames it: a re-read keeps the new name
+        CHECK(core.db.detail(id)->autoTags.contains("Hi-Hats"));
+
+        core.setTagGroup("Drums", "role");
+        CHECK(core.db.tagGroup("Drums") == "role");
+        const auto json = juce::JSON::parse(core.tagDictionaryFile());
+        CHECK(json["renames"]["Hats"].toString() == "Hi-Hats");
+        CHECK(json["groups"]["Drums"].toString() == "role");
+
+        core.deleteTag("Drums");
+        core.db.retagAll();
+        CHECK(! core.db.detail(id)->autoTags.contains("Drums"));
+
+        // A broken file is reported, and the last words read stay in use.
+        core.tagDictionaryFile().replaceWithText("{ not json");
+        CHECK(core.reloadTagDictionary().isNotEmpty());
+        CHECK(core.db.tagGroup("Drums") == "role" || core.db.tagUseCount("Drums") == 0);
+        core.db.retagAll();
+        CHECK(core.db.detail(id)->autoTags.contains("Hi-Hats"));
+    }
+    folder.deleteRecursively();
 }

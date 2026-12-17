@@ -56,10 +56,12 @@ juce::var emptyTagOverrides()
                             "from the file and folder names. "
                             "words: a word or phrase in names -> the tag it gives (\"\" for none), e.g. \"djembe\": \"Percussion\". "
                             "renames: a tag -> another (\"\" removes it), e.g. \"Hats\": \"Hi-Hats\". "
-                            "negations: words that keep the next word's tag off, as \"no\" does in \"drum_loop_no_kick\".");
+                            "negations: words that keep the next word's tag off, as \"no\" does in \"drum_loop_no_kick\". "
+                            "groups: a tag -> its group in FIND (sound, role, feel, genre or other), e.g. \"Dusty\": \"feel\".");
     o->setProperty("words", juce::var(new juce::DynamicObject()));
     o->setProperty("renames", juce::var(new juce::DynamicObject()));
     o->setProperty("negations", juce::Array<juce::var>());
+    o->setProperty("groups", juce::var(new juce::DynamicObject()));
     return juce::var(o);
 }
 
@@ -136,8 +138,31 @@ void AppCore::renameTag(const juce::String& fromName, const juce::String& toName
     const auto from = fromName.trim(), to = toName.trim();
     if (from.isEmpty() || to.isEmpty() || from == to)
         return;
+    const auto group = db.tagGroup(from);
     db.renameTag(from, to);
     setTagRename(from, to);
+    nuvo::analysis::TagDictionary current;
+    current.applyOverrides(tagOverrides);
+    if (current.groupFor(to) != group) // the new name keeps the old one's group
+        if (auto* groups = section(tagOverrides, "groups"))
+            groups->setProperty(juce::Identifier(to), group);
+    saveTagOverrides();
+}
+
+void AppCore::setTagGroup(const juce::String& tagName, const juce::String& group)
+{
+    const auto tag = tagName.trim();
+    if (tag.isEmpty() || ! nuvo::analysis::tagGroupIds().contains(group))
+        return;
+    if (! tagOverrides.isObject())
+        tagOverrides = emptyTagOverrides();
+    auto* groups = section(tagOverrides, "groups");
+    if (groups == nullptr)
+        return;
+    for (const auto& p : juce::NamedValueSet(groups->getProperties()))
+        if (p.name.toString().equalsIgnoreCase(tag))
+            groups->removeProperty(p.name);
+    groups->setProperty(juce::Identifier(tag), group);
     saveTagOverrides();
 }
 

@@ -70,6 +70,7 @@ struct SampleDetail
     std::array<float, 32> features {};
     juce::StringArray userTags, autoTags;
     juce::StringArray hiddenTags; // auto tags the user took off this sample
+    juce::String genre;           // as the file's own metadata gives it ("Organic House / Progressive House")
     std::vector<juce::int64> collections;
     double pinnedBpm = 0.0;
     int pinnedKey = -1;
@@ -226,7 +227,8 @@ public:
     // Takes an auto tag off one sample, and keeps it off when the names are read again; unhideTag gives it back.
     void hideTag(juce::int64 id, const juce::String& tag);
     void unhideTag(juce::int64 id, const juce::String& tag);
-    juce::StringArray allTags(int limit = 60); // most used first
+    juce::StringArray allTags(int limit = 60, const juce::String& group = {}); // most used first; one group ("sound", ...) or all
+    juce::String tagGroup(const juce::String& tag); // "sound", "role", "feel", "genre" or "other"
     int tagUseCount(const juce::String& tag);
     // Across the library: user tags, hidden marks and smart collections' filters move to `to` (merged when `to` exists),
     // and so do auto tags already given. (What the names give in future follows the dictionary: AppCore adds the
@@ -242,6 +244,12 @@ public:
     [[nodiscard]] bool autoTagsStale() const { return retagPending.load(); }
     bool retagSome(int batch = 500); // true while there is more to do
     void retagAll();
+
+    // ---- Genres from the files' own metadata (WAV INFO, ID3, Vorbis comments) ----
+    // Samples whose metadata hasn't been read (new, changed, or from before schema v7), and storing what was read ("" for
+    // none). A genre gives auto tags in the "genre" group; a file on a drive that is not connected comes back as File().
+    std::vector<std::pair<juce::int64, juce::File>> ungenred(juce::int64 afterId, int limit);
+    void setGenres(const std::vector<std::pair<juce::int64, juce::String>>& genres);
     void pinBpm(juce::int64 id, double bpm);   // 0 unpins
     void pinKey(juce::int64 id, int key);      // -1 unpins
 
@@ -273,8 +281,11 @@ private:
     bool migrate();
     void bump() { changes.fetch_add(1); }
     void bumpStructure() { structureChanges.fetch_add(1); changes.fetch_add(1); }
-    juce::int64 tagId(const juce::String& tag);
-    bool applyAutoTags(juce::int64 sample, const juce::String& folder, const juce::String& name); // true when changed
+    juce::int64 tagId(const juce::String& tag, const juce::String& groupHint = {});
+    // The auto tags from the names and the genre, less hidden and user tags. True when they changed.
+    bool applyAutoTags(juce::int64 sample, const juce::String& folder, const juce::String& name, const juce::String& genre);
+    bool applyAutoTags(juce::int64 sample);
+    void refreshTagGroups(); // after the dictionary changes
     void rewriteSmartTags(const juce::String& from, const juce::String& to); // "" removes
     juce::String metaValue(const juce::String& key);
     void setMetaValue(const juce::String& key, const juce::String& value);

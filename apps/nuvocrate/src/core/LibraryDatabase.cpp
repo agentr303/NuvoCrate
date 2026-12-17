@@ -12,7 +12,7 @@ namespace nuvocrate
 {
 namespace
 {
-constexpr int schemaVersion = 6;
+constexpr int schemaVersion = 7;
 
 // RAII statement.
 class Stmt
@@ -180,6 +180,7 @@ bool LibraryDatabase::open(const juce::File& file)
     refreshVolumes();
     retagCursor = 0;
     retagPending = metaValue("tag_dictionary") != tagDictionary.fingerprint();
+    refreshTagGroups(); // tags from before v7 get theirs
     bump();
     return true;
 }
@@ -264,16 +265,36 @@ COMMIT;
         version = 5;
     }
     if (version == 5)
+    {
         // v6: auto tags the user took off one sample (kept off when the names are read again), and small key/value
         // state (which tag dictionary the auto tags were last read with).
-        return exec(R"SQL(
+        if (! exec(R"SQL(
 BEGIN;
 CREATE TABLE IF NOT EXISTS hidden_tags(sample_id INTEGER NOT NULL REFERENCES samples(id) ON DELETE CASCADE,
     tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE, PRIMARY KEY(sample_id, tag_id));
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 PRAGMA user_version=6;
 COMMIT;
-)SQL");
+)SQL"))
+            return false;
+        version = 6;
+    }
+    if (version == 6)
+    {
+        // v7: the genre a file's own metadata gives (NULL: not read yet; the scanner reads it), and each tag's group.
+        const auto hasColumn = [this](const char* table, const char* column) {
+            Stmt q(db, (juce::String("SELECT 1 FROM pragma_table_info('") + table + "') WHERE name=?").toRawUTF8());
+            q.bind(1, juce::String(column));
+            return q.step();
+        };
+        juce::String sql("BEGIN;");
+        if (! hasColumn("samples", "genre"))
+            sql << " ALTER TABLE samples ADD COLUMN genre TEXT;";
+        if (! hasColumn("tags", "grp"))
+            sql << " ALTER TABLE tags ADD COLUMN grp TEXT NOT NULL DEFAULT '';";
+        sql << " PRAGMA user_version=7; COMMIT;";
+        return exec(sql.toRawUTF8());
+    }
     const char* schema = R"SQL(
 BEGIN;
 CREATE TABLE IF NOT EXISTS volumes(id INTEGER PRIMARY KEY, serial INTEGER UNIQUE NOT NULL, label TEXT, last_root TEXT);
@@ -294,7 +315,7 @@ CREATE TABLE IF NOT EXISTS samples(
     lower_midi REAL DEFAULT -1, upper_midi REAL DEFAULT -1,
     energy REAL DEFAULT 0,
     hint_bpm REAL DEFAULT 0, hint_key INTEGER DEFAULT -1, bpm_disagrees INTEGER DEFAULT 0, key_disagrees INTEGER DEFAULT 0,
-    pinned_bpm REAL DEFAULT 0, pinned_key INTEGER DEFAULT -1,
+    pinned_bpm REAL DEFAULT 0, pinned_key INTEGER DEFAULT -1, genre TEXT,
     fit_num INTEGER DEFAULT 0, fit_minor INTEGER DEFAULT -1,
     rating INTEGER NOT NULL DEFAULT 0, favourite INTEGER NOT NULL DEFAULT 0,
     added INTEGER, last_played INTEGER, play_count INTEGER NOT NULL DEFAULT 0, dragged INTEGER,
@@ -306,7 +327,7 @@ CREATE INDEX IF NOT EXISTS samples_root ON samples(root_id, folder);
 CREATE INDEX IF NOT EXISTS samples_status ON samples(status, version);
 CREATE INDEX IF NOT EXISTS samples_bpm ON samples(bpm);
 CREATE INDEX IF NOT EXISTS samples_hash ON samples(hash);
-CREATE TABLE IF NOT EXISTS tags(id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL COLLATE NOCASE);
+CREATE TABLE IF NOT EXISTS tags(id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL COLLATE NOCASE, grp TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS sample_tags(sample_id INTEGER NOT NULL REFERENCES samples(id) ON DELETE CASCADE,
     tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE, auto INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(sample_id, tag_id));
@@ -320,7 +341,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS samples_fts USING fts5(name, folder, tags, to
 CREATE TABLE IF NOT EXISTS hidden_tags(sample_id INTEGER NOT NULL REFERENCES samples(id) ON DELETE CASCADE,
     tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE, PRIMARY KEY(sample_id, tag_id));
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
-PRAGMA user_version=6;
+PRAGMA user_version=7;
 COMMIT;
 )SQL";
     return exec(schema);
@@ -496,9 +517,9 @@ juce::int64 LibraryDatabase::upsertFile(juce::int64 rootId, const Location& loc,
         id = find.i64(0);
         if (changed)
         {
-            Stmt u(db, "UPDATE samples SET size=?, mtime=?, status=0, version=0, root_id=?, folder=?, name=? WHERE id=?");
+            Stmt u(db, "UPDATE samples SET size=?, mtime=?, status=0, version=0, root_id=?, folder=?, name=?, genre=NULL WHERE id=?");
             u.bind(1, size).bind(2, mtime).bind(3, rootId).bind(4, folder).bind(5, name).bind(6, id).run();
-            applyAutoTags(id, folder, name);
+            applyAutoTags(id);
             refreshFts(id);
         }
     }
@@ -508,7 +529,7 @@ juce::int64 LibraryDatabase::upsertFile(juce::int64 rootId, const Location& loc,
         ins.bind(1, loc.volumeId).bind(2, loc.relPath).bind(3, rootId).bind(4, folder).bind(5, name).bind(6, size).bind(7, mtime)
             .bind(8, juce::Time::currentTimeMillis()).run();
         id = sqlite3_last_insert_rowid(db);
-        applyAutoTags(id, folder, name); // searchable by tag at once, long before its analysis
+        applyAutoTags(id); // searchable by tag at once, long before its analysis
         refreshFts(id);
     }
     bumpStructure();
@@ -615,7 +636,7 @@ bool LibraryDatabase::relocate(juce::int64 oldId, juce::int64 newId)
                           : "UPDATE samples SET volume_id=?, rel_path=?, root_id=?, folder=?, name=?, size=?, mtime=?, "
                             "status=CASE WHEN version>0 AND error IS NULL THEN 1 WHEN version>0 THEN 2 ELSE 0 END WHERE id=?");
         ok = u.bind(1, volumeId).bind(2, relPath).bind(3, rootId).bind(4, folder).bind(5, name).bind(6, size).bind(7, mtime).bind(8, oldId).run();
-        applyAutoTags(oldId, folder, name);
+        applyAutoTags(oldId);
         refreshFts(oldId);
     });
     bumpStructure();
@@ -768,16 +789,26 @@ void LibraryDatabase::storeAnalyses(const std::vector<AnalysisResult>& results)
 }
 
 // ---- Tags ------------------------------------------------------------------------------------------------------------
-juce::int64 LibraryDatabase::tagId(const juce::String& tag)
+juce::int64 LibraryDatabase::tagId(const juce::String& tag, const juce::String& groupHint)
 {
-    Stmt ins(db, "INSERT OR IGNORE INTO tags(name) VALUES(?)");
-    ins.bind(1, tag).run();
+    auto group = tagDictionary.groupFor(tag);
+    if (group.isEmpty())
+        group = groupHint.isNotEmpty() ? groupHint : juce::String("other");
+    Stmt ins(db, "INSERT OR IGNORE INTO tags(name, grp) VALUES(?,?)");
+    ins.bind(1, tag).bind(2, group).run();
     Stmt q(db, "SELECT id FROM tags WHERE name=?");
     q.bind(1, tag);
     return q.step() ? q.i64(0) : 0;
 }
 
-bool LibraryDatabase::applyAutoTags(juce::int64 sample, const juce::String& folder, const juce::String& name)
+bool LibraryDatabase::applyAutoTags(juce::int64 sample)
+{
+    Stmt q(db, "SELECT folder, name, genre FROM samples WHERE id=?");
+    q.bind(1, sample);
+    return q.step() && applyAutoTags(sample, q.text(0), q.text(1), q.text(2));
+}
+
+bool LibraryDatabase::applyAutoTags(juce::int64 sample, const juce::String& folder, const juce::String& name, const juce::String& genre)
 {
     juce::StringArray current, user, hidden;
     {
@@ -790,8 +821,11 @@ bool LibraryDatabase::applyAutoTags(juce::int64 sample, const juce::String& fold
         while (h.step())
             hidden.add(h.text(0));
     }
-    juce::StringArray want;
+    juce::StringArray want, genres = tagDictionary.genreTags(genre);
     for (const auto& t : tagDictionary.tagsFor(name, folder))
+        if (! hidden.contains(t, true) && ! user.contains(t, true))
+            want.addIfNotAlreadyThere(t, true);
+    for (const auto& t : genres)
         if (! hidden.contains(t, true) && ! user.contains(t, true))
             want.addIfNotAlreadyThere(t, true);
     const auto key = [](juce::StringArray a) {
@@ -807,11 +841,83 @@ bool LibraryDatabase::applyAutoTags(juce::int64 sample, const juce::String& fold
     Stmt ins(db, "INSERT OR IGNORE INTO sample_tags(sample_id, tag_id, auto) VALUES(?,?,1)");
     for (const auto& t : want)
     {
-        ins.bind(1, sample).bind(2, tagId(t));
+        ins.bind(1, sample).bind(2, tagId(t, genres.contains(t, true) ? "genre" : juce::String()));
         ins.run();
         ins.reset();
     }
     return true;
+}
+
+void LibraryDatabase::refreshTagGroups()
+{
+    // The dictionary's group wins; where it has none, a tag keeps "genre" (it came from a file's genre) or is "other".
+    std::vector<std::pair<juce::int64, juce::String>> updates;
+    {
+        Stmt q(db, "SELECT id, name, grp FROM tags");
+        while (q.step())
+        {
+            auto group = tagDictionary.groupFor(q.text(1));
+            if (group.isEmpty())
+                group = q.text(2) == "genre" ? juce::String("genre") : juce::String("other");
+            if (group != q.text(2))
+                updates.emplace_back(q.i64(0), group);
+        }
+    }
+    Stmt u(db, "UPDATE tags SET grp=? WHERE id=?");
+    for (const auto& [id, group] : updates)
+    {
+        u.bind(1, group).bind(2, id);
+        u.run();
+        u.reset();
+    }
+    if (! updates.empty())
+        bump();
+}
+
+juce::String LibraryDatabase::tagGroup(const juce::String& tag)
+{
+    std::scoped_lock lock(mutex);
+    Stmt q(db, "SELECT grp FROM tags WHERE name=?");
+    q.bind(1, tag);
+    if (q.step() && q.text(0).isNotEmpty())
+        return q.text(0);
+    const auto g = tagDictionary.groupFor(tag);
+    return g.isNotEmpty() ? g : juce::String("other");
+}
+
+std::vector<std::pair<juce::int64, juce::File>> LibraryDatabase::ungenred(juce::int64 afterId, int limit)
+{
+    std::scoped_lock lock(mutex);
+    std::vector<std::pair<juce::int64, juce::File>> out;
+    Stmt s(db, "SELECT id, volume_id, rel_path FROM samples WHERE genre IS NULL AND status<>3 AND id>? ORDER BY id LIMIT ?");
+    s.bind(1, afterId).bind(2, limit);
+    while (s.step())
+        out.emplace_back(s.i64(0), resolve(s.i64(1), s.text(2)));
+    return out;
+}
+
+void LibraryDatabase::setGenres(const std::vector<std::pair<juce::int64, juce::String>>& genres)
+{
+    std::scoped_lock lock(mutex);
+    if (genres.empty())
+        return;
+    bool changed = false;
+    transaction([&] {
+        Stmt u(db, "UPDATE samples SET genre=? WHERE id=?");
+        for (const auto& [id, genre] : genres)
+        {
+            u.bind(1, genre).bind(2, id);
+            u.run();
+            u.reset();
+            if (genre.isNotEmpty() && applyAutoTags(id))
+            {
+                refreshFts(id);
+                changed = true;
+            }
+        }
+    });
+    if (changed)
+        bump();
 }
 
 juce::String LibraryDatabase::metaValue(const juce::String& key)
@@ -833,6 +939,7 @@ void LibraryDatabase::setTagDictionary(const nuvo::analysis::TagDictionary& dict
     tagDictionary = dictionary;
     if (db == nullptr)
         return;
+    refreshTagGroups();
     if (retagPending.load() || metaValue("tag_dictionary") != tagDictionary.fingerprint())
     {
         retagCursor = 0;
@@ -848,14 +955,14 @@ bool LibraryDatabase::retagSome(int batch)
     struct Item
     {
         juce::int64 id;
-        juce::String folder, name;
+        juce::String folder, name, genre;
     };
     std::vector<Item> items;
     {
-        Stmt q(db, "SELECT id, folder, name FROM samples WHERE id>? ORDER BY id LIMIT ?");
+        Stmt q(db, "SELECT id, folder, name, genre FROM samples WHERE id>? ORDER BY id LIMIT ?");
         q.bind(1, retagCursor).bind(2, batch);
         while (q.step())
-            items.push_back({ q.i64(0), q.text(1), q.text(2) });
+            items.push_back({ q.i64(0), q.text(1), q.text(2), q.text(3) });
     }
     if (items.empty())
     {
@@ -868,7 +975,7 @@ bool LibraryDatabase::retagSome(int batch)
     transaction([&] {
         for (const auto& it : items)
         {
-            if (applyAutoTags(it.id, it.folder, it.name))
+            if (applyAutoTags(it.id, it.folder, it.name, it.genre))
             {
                 refreshFts(it.id);
                 any = true;
@@ -920,10 +1027,7 @@ void LibraryDatabase::removeTag(juce::int64 id, const juce::String& tag)
     std::scoped_lock lock(mutex);
     Stmt del(db, "DELETE FROM sample_tags WHERE sample_id=? AND tag_id=(SELECT id FROM tags WHERE name=?)");
     del.bind(1, id).bind(2, tag).run();
-    Stmt q(db, "SELECT folder, name FROM samples WHERE id=?");
-    q.bind(1, id);
-    if (q.step())
-        applyAutoTags(id, q.text(0), q.text(1)); // the names may give it: it stays as an auto tag
+    applyAutoTags(id); // the names may give it: it stays as an auto tag
     refreshFts(id);
     bump();
 }
@@ -947,10 +1051,7 @@ void LibraryDatabase::unhideTag(juce::int64 id, const juce::String& tag)
     std::scoped_lock lock(mutex);
     Stmt del(db, "DELETE FROM hidden_tags WHERE sample_id=? AND tag_id=(SELECT id FROM tags WHERE name=?)");
     del.bind(1, id).bind(2, tag).run();
-    Stmt q(db, "SELECT folder, name FROM samples WHERE id=?");
-    q.bind(1, id);
-    if (q.step())
-        applyAutoTags(id, q.text(0), q.text(1));
+    applyAutoTags(id);
     refreshFts(id);
     bump();
 }
@@ -1071,12 +1172,13 @@ void LibraryDatabase::deleteTag(const juce::String& tagName)
     bump();
 }
 
-juce::StringArray LibraryDatabase::allTags(int limit)
+juce::StringArray LibraryDatabase::allTags(int limit, const juce::String& group)
 {
     std::scoped_lock lock(mutex);
     juce::StringArray out;
-    Stmt s(db, "SELECT t.name, count(*) c FROM tags t JOIN sample_tags st ON st.tag_id=t.id GROUP BY t.id ORDER BY c DESC, t.name LIMIT ?");
-    s.bind(1, limit);
+    Stmt s(db, "SELECT t.name, count(*) c FROM tags t JOIN sample_tags st ON st.tag_id=t.id WHERE (?='' OR t.grp=?) "
+               "GROUP BY t.id ORDER BY c DESC, t.name LIMIT ?");
+    s.bind(1, group).bind(2, group).bind(3, limit);
     while (s.step())
         out.add(s.text(0));
     return out;
@@ -1460,7 +1562,7 @@ std::optional<SampleDetail> LibraryDatabase::detail(juce::int64 id)
     SampleDetail d;
     d.row = *r;
     Stmt s(db, "SELECT s.format, s.error, s.bpm_source, s.key_source, s.rate, s.bpm_conf, s.key_conf, s.root_conf, s.tuning, "
-               "s.beat_one, s.channels, s.size, d.onsets, d.overview, d.features, s.pinned_bpm, s.pinned_key "
+               "s.beat_one, s.channels, s.size, d.onsets, d.overview, d.features, s.pinned_bpm, s.pinned_key, s.genre "
                "FROM samples s LEFT JOIN sample_data d ON d.id=s.id WHERE s.id=?");
     s.bind(1, id);
     if (s.step())
@@ -1490,6 +1592,7 @@ std::optional<SampleDetail> LibraryDatabase::detail(juce::int64 id)
         std::memcpy(d.features.data(), fe.getData(), std::min(fe.getSize(), d.features.size() * sizeof(float)));
         d.pinnedBpm = s.f64(15);
         d.pinnedKey = s.i32(16);
+        d.genre = s.text(17);
     }
     Stmt t(db, "SELECT t.name, st.auto FROM sample_tags st JOIN tags t ON t.id=st.tag_id WHERE st.sample_id=? ORDER BY t.name");
     t.bind(1, id);
@@ -1769,7 +1872,7 @@ bool LibraryDatabase::exportJson(const juce::File& file)
     juce::Array<juce::var> rows;
     Stmt s(db, "SELECT id, rel_path, folder, name, type, kind, bpm, bars, key_name, camelot, root_midi, energy, rating, favourite, "
                "(SELECT group_concat(t.name, ', ') FROM sample_tags st JOIN tags t ON t.id=st.tag_id WHERE st.sample_id=samples.id), "
-               "volume_id FROM samples WHERE status<>3");
+               "volume_id, genre FROM samples WHERE status<>3");
     while (s.step())
     {
         auto* o = new juce::DynamicObject();
@@ -1788,6 +1891,7 @@ bool LibraryDatabase::exportJson(const juce::File& file)
         o->setProperty("rating", s.i32(12));
         o->setProperty("favourite", s.i32(13) != 0);
         o->setProperty("tags", s.text(14));
+        o->setProperty("genre", s.text(16));
         rows.add(juce::var(o));
     }
     return file.replaceWithText(juce::JSON::toString(juce::var(rows)));
