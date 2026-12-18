@@ -284,12 +284,14 @@ public:
                     best = t;
                 }
 
-            // Parabola through the peak and its neighbours.
+            // Parabola through the peak and its neighbours. Its vertex lies within a step of the peak; a nearly flat
+            // comb (tiny curvature) once threw it to a negative tempo, and the kick check below then read memory
+            // before the audio.
             const double left = comb(best - fine), right = comb(best + fine);
             const double curvature = left - 2.0 * bestScore + right;
-            if (curvature < 0.0)
-                best += 0.5 * fine * (left - right) / curvature;
-            bpm = best;
+            if (curvature < 0.0 && std::isfinite(curvature))
+                best += juce::jlimit(-fine, fine, 0.5 * fine * (left - right) / curvature);
+            bpm = std::isfinite(best) && best > 0.0 ? best : peak;
 
             double phase = 0.0;
             combOverEnvelope(envelope, sampleRate, bpm, &phase);
@@ -965,15 +967,22 @@ private:
 
         const double beatSamples = 60.0 / bpm * sampleRate;
         const int window = static_cast<int>(0.04 * sampleRate); // the kick's body: 40 ms after the beat
+        // A negative tempo walked the beats backwards, before the audio (a crash): no correction without a sane
+        // tempo and phase.
+        if (! std::isfinite(beatSamples) || beatSamples < 1.0 || ! std::isfinite(phase) || window <= 0
+            || mono.size() <= static_cast<std::size_t>(window))
+            return 0.0;
         const auto levelAt = [&mono, beatSamples, window](double start)
         {
             double sum = 0.0;
             long count = 0;
             while (start < 0.0)
                 start += beatSamples;
-            for (double beat = start; beat + window < static_cast<double>(mono.size()); beat += beatSamples)
+            for (double beat = start; beat >= 0.0 && beat + window < static_cast<double>(mono.size()); beat += beatSamples)
             {
                 const auto from = static_cast<std::size_t>(beat);
+                if (from + static_cast<std::size_t>(window) > mono.size())
+                    break;
                 for (int i = 0; i < window; ++i)
                     sum += static_cast<double>(mono[from + static_cast<std::size_t>(i)]) * mono[from + static_cast<std::size_t>(i)];
                 count += window;
