@@ -47,7 +47,10 @@ NOTES
     for new, changed and missing files at once (it also runs every 2 minutes).
   - Duplicates lists byte-identical files. Resolve them in Finder (right-click a row >
     Show in Finder); they leave the list at the next scan.
-  - This is the first macOS build: it is tested automatically, but not yet in every DAW.
+  - Tags come from file and folder names and from the files' own genre. Settings > TAGS >
+    EDIT WORDS changes which words become which tags; right-click a tag to rename, hide,
+    group or delete it.
+  - The macOS build is tested automatically, but not yet in every DAW.
 
 LICENCE
   GNU AGPL-3.0 (LICENSE.txt). Third-party code, fonts and icons: THIRD_PARTY_NOTICES.md and

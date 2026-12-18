@@ -1,5 +1,5 @@
 # The macOS (Apple silicon) build: the app, NuvoCrate Link as VST3 and AU, the tests, pluginval and auval, then a zip.
-# Run by hand (Actions > macOS (Apple silicon) > Run workflow). With a release tag (v0.1.2), that tag is built and the
+# Run by hand (Actions > macOS (Apple silicon) > Run workflow). With a release tag (v0.1.3), that tag is built and the
 # zip is added to its GitHub release. macOS minutes cost more than Windows ones, so this doesn't run on every push.
 name: macOS (Apple silicon)
 
